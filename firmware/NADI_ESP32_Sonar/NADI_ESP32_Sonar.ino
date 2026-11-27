@@ -1,32 +1,50 @@
-// NADI_ESP32_Node_Master.ino - STAGE READY (WTCKL EMERGENCY BULLETPROOF)
-#include "secrets.h"
-#include "soc/rtc_cntl_reg.h" // RTC control register
-#include "soc/soc.h"          // Hardware brownout register access
+// NADI_ESP32_Sonar.ino - river node, LoRa uplink (no Wi-Fi on the node).
+// Sends a signed text packet over a Ra-02 (SX1278, 433 MHz). The receiver
+// (firmware/NADI_LoRa_Receiver) receives it and posts it to the NADI API.
+//
+// Libraries: "LoRa" by Sandeep Mistry, Adafruit BME280.
+#include "secrets.h"            // LORA_HMAC_KEY (must match the receiver)
+#include "soc/rtc_cntl_reg.h"   // RTC control register
+#include "soc/soc.h"            // Hardware brownout register access
 #include <Adafruit_BME280.h>
-#include <ArduinoJson.h>
-#include <HTTPClient.h>
-#include <WiFi.h>
-#include <WiFiClientSecure.h>
-#include <WiFiMulti.h>
+#include <LoRa.h>
+#include <Preferences.h>
+#include <SPI.h>
 #include <Wire.h>
+#include "mbedtls/md.h"
 
-WiFiMulti wifiMulti;
 Adafruit_BME280 bme;
 bool bmeOnline = false;
+bool loraOnline = false;
+Preferences prefs;
 
 // =============================================================================
 // 1. PIN DEFINITIONS
 // =============================================================================
 #define TRIG_PIN 25      // Sonar Trigger
 #define ECHO_PIN 34      // Sonar Echo (Input Only via 1k/2k divider)
-#define STATUS_LED_PIN 2 // Onboard Blue LED for Cloud Heartbeat Blink
+#define STATUS_LED_PIN 2 // Onboard Blue LED: blinks on every LoRa send
+
+// Ra-02 on VSPI: SCK 18, MISO 19, MOSI 23 (ESP32 defaults)
+#define LORA_NSS 5
+#define LORA_RST 14
+#define LORA_DIO0 26
 
 // =============================================================================
 // 2. CONFIGURATION
 // =============================================================================
 const char *SENSOR_NAME = "Sungai Kelantan Node A";
 const unsigned long PING_INTERVAL_MS =
-    3000; // Fast 3-second responsiveness for stage demo!
+    5000; // one reading + one LoRa packet every 5 s (~0.2 s airtime at SF9)
+
+// Radio: must match the receiver exactly.
+const long LORA_FREQ_HZ = 433E6;
+const int LORA_SF = 9;
+const long LORA_BW_HZ = 125E3;
+const int LORA_SYNC_WORD = 0x4E; // private network, ignores other LoRa traffic
+// ponytail: 10 dBm is a conservative default. Check the MCMC SRD limit for
+// 433.05-434.79 MHz before raising it (Ra-02 can do up to 18 dBm).
+const int LORA_TX_DBM = 10;
 
 const float SENSOR_HEIGHT_CM = 200.0;
 // Sonar blind zone: echoes closer than this are unreliable. Water this close
@@ -52,11 +70,13 @@ float smoothedWaterLevelMeters = 0.38;
 float smoothedRiseRateCmHr = 0.0;
 float previousSmoothedMeters = 0.38;
 unsigned long lastPingTime = 0;
-unsigned long lastWiFiAttemptTime = 0;
 
 int dangerConsecutiveCount = 0;
 int warningConsecutiveCount = 0;
 String currentStatus = "safe";
+
+uint32_t bootCount = 0; // persisted in flash, so packet counters never repeat
+uint32_t packetSeq = 0;
 
 // =============================================================================
 // 4. SENSOR FUNCTIONS
@@ -109,68 +129,72 @@ float getDistanceCM() {
 }
 
 // =============================================================================
-// 5. NETWORK FUNCTIONS
+// 5. LORA UPLINK
 // =============================================================================
 
-void ensureWiFiConnected() {
-  if (WiFi.status() == WL_CONNECTED)
-    return;
-  unsigned long now = millis();
-  if (now - lastWiFiAttemptTime >= 4000) {
-    lastWiFiAttemptTime = now;
-    wifiMulti.run();
-  }
+bool startLoRa() {
+  LoRa.setPins(LORA_NSS, LORA_RST, LORA_DIO0);
+  if (!LoRa.begin(LORA_FREQ_HZ))
+    return false;
+  LoRa.setSpreadingFactor(LORA_SF);
+  LoRa.setSignalBandwidth(LORA_BW_HZ);
+  LoRa.setCodingRate4(5);
+  LoRa.setSyncWord(LORA_SYNC_WORD);
+  LoRa.setTxPower(LORA_TX_DBM);
+  LoRa.enableCrc();
+  return true;
 }
 
-void sendTelemetryToNADI(float waterLevelMeters, const String &statusStr,
-                         float riseRateCmHr) {
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("[HTTP] Skipped — Connecting to Wi-Fi...");
+// First 8 bytes of HMAC-SHA256(key, msg) as 16 hex chars. Same code in the receiver.
+String hmac16(const String &msg) {
+  uint8_t out[32];
+  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
+                  (const uint8_t *)LORA_HMAC_KEY, strlen(LORA_HMAC_KEY),
+                  (const uint8_t *)msg.c_str(), msg.length(), out);
+  char hex[17];
+  for (int i = 0; i < 8; i++)
+    sprintf(hex + 2 * i, "%02x", out[i]);
+  return String(hex);
+}
+
+// Packet: name|boot|seq|status|level_m|rise_cm_hr|temp_c|hum_pct|press_hpa|mac
+// Empty field = no reading (sensor_fault level, or BME280 offline). Never fake values.
+void sendTelemetryLoRa(float waterLevelMeters, const String &statusStr,
+                       float riseRateCmHr) {
+  if (!loraOnline && !(loraOnline = startLoRa())) {
+    Serial.println("[LoRa] Radio not responding - check Ra-02 wiring/3.3V");
     return;
   }
 
-  HTTPClient http;
-  WiFiClientSecure secureClient;
-  secureClient.setInsecure(); // Bypass SSL cert checks for instant speed
-  http.begin(secureClient, NADI_API_URL);
-  http.addHeader("Content-Type", "application/json");
-  http.addHeader("X-NODE-KEY", SENSOR_NODE_KEY);
+  String msg = String(SENSOR_NAME) + "|" + bootCount + "|" + (++packetSeq) +
+               "|" + statusStr + "|";
+  if (!isnan(waterLevelMeters))
+    msg += String(waterLevelMeters, 3) + "|" + String(riseRateCmHr, 1);
+  else
+    msg += "|";
+  msg += "|";
+  if (bmeOnline)
+    msg += String(bme.readTemperature(), 1) + "|" +
+           String(bme.readHumidity(), 1) + "|" +
+           String(bme.readPressure() / 100.0, 1);
+  else
+    msg += "||";
+  msg += "|" + hmac16(msg);
 
-  JsonDocument doc;
-  doc["name"] = SENSOR_NAME;
-  doc["status"] = statusStr;
-  if (!isnan(waterLevelMeters)) { // omitted on sensor_fault: no fake reading
-    doc["water_level"] = waterLevelMeters;
-    doc["rise_rate_cm_hr"] = riseRateCmHr;
-  }
-  doc["battery_pct"] = 98;
-  doc["rssi_dbm"] = WiFi.RSSI();
+  unsigned long t0 = millis();
+  LoRa.beginPacket();
+  LoRa.print(msg);
+  bool ok = LoRa.endPacket(); // blocks until TX done
+  Serial.printf("[LoRa TX] %s (%u bytes, %lu ms) %s\n", msg.c_str(),
+                msg.length(), millis() - t0, ok ? "OK" : "FAILED");
 
-  if (bmeOnline) {
-    doc["temperature_c"] = bme.readTemperature();
-    doc["humidity_pct"] = bme.readHumidity();
-    doc["pressure_hpa"] = bme.readPressure() / 100.0;
-  } else {
-    doc["temperature_c"] = 24.8;
-    doc["humidity_pct"] = 62.5;
-    doc["pressure_hpa"] = 1007.2;
-  }
-
-  String jsonPayload;
-  serializeJson(doc, jsonPayload);
-  Serial.println("[HTTP POST] " + jsonPayload);
-
-  int code = http.POST(jsonPayload);
-  if (code > 0) {
-    Serial.printf("[HTTP OK] %d\n", code);
-    // Flash blue LED on success:
+  if (ok) {
     digitalWrite(STATUS_LED_PIN, HIGH);
     delay(80);
     digitalWrite(STATUS_LED_PIN, LOW);
   } else {
-    Serial.printf("[HTTP ERR] %s\n", http.errorToString(code).c_str());
+    loraOnline = false; // re-init the radio on the next send
   }
-  http.end();
 }
 
 // =============================================================================
@@ -182,7 +206,7 @@ void setup() {
 
   Serial.begin(115200);
   delay(500);
-  Serial.println("\n=== NADI STAGE NODE: WTCKL READY ===");
+  Serial.println("\n=== NADI RIVER NODE (LoRa) ===");
 
   pinMode(STATUS_LED_PIN, OUTPUT);
   digitalWrite(STATUS_LED_PIN, HIGH);
@@ -198,44 +222,22 @@ void setup() {
   Wire.setTimeOut(25);
   bmeOnline = bme.begin(0x76) || bme.begin(0x77);
   Serial.println(bmeOnline ? "[BME280] ONLINE"
-                           : "[BME280] OFFLINE (Safe fallback)");
+                           : "[BME280] OFFLINE (no weather fields sent)");
 
-  WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);
+  prefs.begin("nadi", false);
+  bootCount = prefs.getUInt("boot", 0) + 1;
+  prefs.putUInt("boot", bootCount);
+  Serial.printf("[BOOT] #%u\n", bootCount);
 
-  // Multi-AP Fallbacks: connects to whichever is nearby!
-  wifiMulti.addAP(WIFI_SSID, WIFI_PASSWORD);
-  wifiMulti.addAP(BACKUP_WIFI_SSID, BACKUP_WIFI_PASSWORD);
-  for (const auto &ap : EXTRA_HOTSPOTS)
-    wifiMulti.addAP(ap[0], ap[1]);
-
-  Serial.println("[Wi-Fi] Connecting...");
-  int r = 0;
-  while (wifiMulti.run() != WL_CONNECTED && r < 12) {
-    delay(400);
-    Serial.print(".");
-    r++;
-  }
-
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.println("\n[Wi-Fi] CONNECTED: " + WiFi.localIP().toString());
-    digitalWrite(STATUS_LED_PIN, HIGH);
-    delay(150);
-    digitalWrite(STATUS_LED_PIN, LOW);
-    delay(150);
-    digitalWrite(STATUS_LED_PIN, HIGH);
-    delay(150);
-    digitalWrite(STATUS_LED_PIN, LOW);
-  } else {
-    Serial.println("\n[Wi-Fi] Retrying in background loop...");
-  }
+  loraOnline = startLoRa();
+  Serial.println(loraOnline ? "[LoRa] ONLINE 433 MHz SF9"
+                            : "[LoRa] OFFLINE - will retry every send");
 }
 
 // =============================================================================
 // 7. MAIN LOOP
 // =============================================================================
 void loop() {
-  ensureWiFiConnected();
   unsigned long currentMillis = millis();
 
   if (currentMillis - lastPingTime >= PING_INTERVAL_MS) {
@@ -248,7 +250,7 @@ void loop() {
       dangerConsecutiveCount = 0;
       warningConsecutiveCount = 0;
       Serial.println("[FAULT] No valid echo (timeout / blind zone) -> sensor_fault");
-      sendTelemetryToNADI(NAN, currentStatus, 0.0);
+      sendTelemetryLoRa(NAN, currentStatus, 0.0);
       return;
     }
 
@@ -287,10 +289,10 @@ void loop() {
       dangerConsecutiveCount = 0;
     }
 
-    Serial.printf("[STAGE] Dist: %.1fcm -> Level: %.2fm [%s]\n", distanceCm,
+    Serial.printf("[NODE] Dist: %.1fcm -> Level: %.2fm [%s]\n", distanceCm,
                   smoothedWaterLevelMeters, currentStatus.c_str());
 
-    sendTelemetryToNADI(smoothedWaterLevelMeters, currentStatus,
-                        smoothedRiseRateCmHr);
+    sendTelemetryLoRa(smoothedWaterLevelMeters, currentStatus,
+                      smoothedRiseRateCmHr);
   }
 }
