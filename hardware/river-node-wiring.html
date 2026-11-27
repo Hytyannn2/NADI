@@ -1,0 +1,730 @@
+<title>NADI River Node Wiring</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@500;600;700&display=swap">
+<style>
+/* Layout: one wide schematic card, then a pin-by-pin table, then build checks. */
+:root {
+  --bg: #f4f7f6; --surface: #ffffff; --fg: #17201d; --muted: #5b6763; --line: #d5ddd9;
+  --board: #eef3f1; --edge: #8f9c97; --can: #dfe5e2;
+  --v5: #d7263d; --v3: #d9731a; --gnd: #2b2f2e; --sonar: #1f6fd1; --i2c: #138a55; --spi: #7b4fd0;
+  --on-tag: #ffffff;
+  /* breadboard + real part colours: parts keep their colour in both themes */
+  --bb: #f6f5ef; --bb-edge: #d8d6cb; --hole: #55544c; --groove: #e4e2d8; --bb-num: #8a887c;
+  --pcb-black: #1c1f22; --pcb-blue: #1f57a8; --pcb-purple: #7b2c8f; --metal: #c8cbc8; --mesh: #8e928e;
+  --gold: #c9a227; --silk: #f3f3f3; --ink: #1c1f22; --resistor: #5b93d8; --ceramic: #d39a45;
+  --can: #2c3d6e; --cell: #3e7d5a; --tip: #2e3231; --perf: #c79b5c; --pot: #3d7fe0;
+  --j5: #d7263d; --jg: #262a29; --j3: #e07a1f; --js: #1f6fd1; --ji: #138a55; --jl: #7b4fd0;
+  --case: #ffffff; --cavity: #e9eeec;
+  --display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --body: "Inter", "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", Consolas, "Courier New", monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0f1513; --surface: #161e1b; --fg: #e4ebe8; --muted: #93a19c; --line: #2a3531;
+  --board: #1c2622; --edge: #5d6b66; --can: #27322e;
+  --v5: #ff5a6e; --v3: #ffa552; --gnd: #a9b3af; --sonar: #5aa2ff; --i2c: #3fd08c; --spi: #a88bff;
+  --bb: #d6d8d1; --bb-edge: #b3b6ad; --hole: #4a4c46; --groove: #c4c7bf; --bb-num: #6d7068;
+  --case: #26302c; --cavity: #1a221f;
+  --on-tag: #0f1513; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #0f1513; --surface: #161e1b; --fg: #e4ebe8; --muted: #93a19c; --line: #2a3531;
+  --board: #1c2622; --edge: #5d6b66; --can: #27322e;
+  --v5: #ff5a6e; --v3: #ffa552; --gnd: #a9b3af; --sonar: #5aa2ff; --i2c: #3fd08c; --spi: #a88bff;
+  --bb: #d6d8d1; --bb-edge: #b3b6ad; --hole: #4a4c46; --groove: #c4c7bf; --bb-num: #6d7068;
+  --case: #26302c; --cavity: #1a221f;
+  --on-tag: #0f1513; color-scheme: dark }
+
+body { background: var(--bg); color: var(--fg); font: 15px/1.55 var(--body); }
+.wrap { max-width: 1240px; margin: 0 auto; padding-block: 32px 56px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 28px; }
+h1, h2 { font-family: var(--display); text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(1.6rem, 3.5vw, 2.3rem); letter-spacing: -0.01em; }
+h2 { font-size: 1.25rem; }
+.lede { color: var(--muted); margin: 6px 0 0; max-width: 70ch; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px; min-width: 0; }
+.scroll { overflow-x: auto; }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 0 0 12px; padding: 0; list-style: none; font-size: 13px; color: var(--muted); }
+.legend li { display: flex; align-items: center; gap: 7px; }
+.sw { width: 26px; height: 0; border-top: 3px solid; }
+.sw.dash { border-top-style: dashed; }
+.cap { font-size: 13px; color: var(--muted); margin: 10px 0 0; }
+
+svg { display: block; width: 100%; height: auto; }
+.scroll > svg { min-width: 960px; }
+
+/* breadboard view */
+.bb-body { fill: var(--bb); stroke: var(--bb-edge); stroke-width: 1.5; }
+.bb-groove { fill: var(--groove); }
+.bb-hole { fill: var(--hole); }
+.bb-num { font: 500 7px var(--mono); fill: var(--bb-num); text-anchor: middle; }
+.rail-line { stroke-width: 1.6; }
+.s-v5 { stroke: var(--j5); } .s-gnd { stroke: var(--js); } .s-v3 { stroke: var(--j3); }
+.rail-name { font: 700 9px var(--mono); text-anchor: end; }
+.c-black { fill: var(--pcb-black); } .c-blue { fill: var(--pcb-blue); } .c-purple { fill: var(--pcb-purple); }
+.c-metal { fill: var(--metal); stroke: var(--mesh); stroke-width: 1; } .c-mesh { fill: var(--mesh); }
+.c-chip { fill: var(--pcb-black); } .c-pot { fill: var(--pot); } .c-cell { fill: var(--cell); }
+.c-res { fill: var(--resistor); } .c-cer { fill: var(--ceramic); } .c-can { fill: var(--can); }
+.lead { stroke: var(--mesh); stroke-width: 1.6; fill: none; }
+.pinhd { fill: var(--gold); }
+.silk { font: 600 5.6px var(--mono); fill: var(--silk); text-anchor: middle; }
+.silk-l { font: 700 8px var(--display); fill: var(--silk); text-anchor: middle; }
+.ink { font: 700 8px var(--display); fill: var(--ink); text-anchor: middle; }
+.ink-s { font: 500 5.6px var(--mono); fill: var(--ink); text-anchor: middle; }
+.lbl { font: 700 8px var(--mono); fill: var(--ink); text-anchor: middle; paint-order: stroke; stroke: var(--bb); stroke-width: 3px; }
+.off-t { font: 600 12px var(--display); fill: var(--fg); }
+.off-s { font: 500 10.5px var(--body); fill: var(--muted); }
+.wire { cursor: pointer; transition: opacity .15s; }
+.wire .halo { fill: none; stroke: var(--bb); stroke-width: 6; stroke-linecap: round; }
+.wire .wp { fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.wire:hover .wp, .wire:focus .wp { stroke-width: 4.5; }
+.wire .tip { fill: var(--tip); }
+.wire.dim { opacity: 0.12; }
+.k-v5 { stroke: var(--j5); } .k-gnd { stroke: var(--jg); } .k-v3 { stroke: var(--j3); }
+.k-sonar { stroke: var(--js); } .k-i2c { stroke: var(--ji); } .k-spi { stroke: var(--jl); }
+.filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.filters button { font: 500 13px var(--body); color: var(--fg); background: var(--surface); border: 1px solid var(--line);
+  border-radius: 999px; padding: 5px 12px; cursor: pointer; }
+.filters button[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+.filters button:focus-visible { outline: 2px solid var(--sonar); outline-offset: 2px; }
+.info { font: 500 14px var(--mono); margin: 10px 0 0; min-height: 1.5em; }
+
+/* enclosure plans */
+.plans { display: grid; gap: 18px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.plans figure { margin: 0; min-width: 0; }
+.plans figcaption { font-size: 13px; color: var(--muted); margin-top: 6px; }
+.p-case { fill: var(--case); stroke: var(--edge); stroke-width: 1.5; }
+.p-cavity { fill: var(--cavity); stroke: var(--edge); stroke-width: 1; }
+.p-bore { fill: none; stroke: var(--edge); stroke-width: 1; stroke-dasharray: 4 3; }
+.p-boss { fill: var(--case); stroke: var(--edge); stroke-width: 1; }
+.p-stand { fill: var(--muted); }
+.p-perf { fill: var(--perf); opacity: 0.35; stroke: var(--perf); stroke-width: 1; }
+.p-plate { fill: var(--metal); opacity: 0.5; stroke: var(--edge); }
+.p-window { fill: none; stroke: var(--sonar); stroke-width: 1.2; stroke-dasharray: 5 3; }
+.p-holder { fill: none; stroke: var(--v5); stroke-width: 1.4; stroke-dasharray: 5 3; }
+.p-port { fill: var(--v3); }
+.p-sma { fill: none; stroke: var(--v5); stroke-width: 2; }
+.p-t { font: 600 10px var(--display); fill: var(--silk); text-anchor: middle; }
+.p-ts { font: 500 9px var(--body); fill: var(--muted); }
+.p-tf { font: 600 10px var(--display); fill: var(--fg); }
+.box { fill: var(--board); stroke: var(--edge); stroke-width: 1.5; }
+.can { fill: var(--can); stroke: var(--edge); stroke-width: 1; }
+.pin { fill: var(--surface); stroke: var(--fg); stroke-width: 1.5; }
+.dot { fill: var(--fg); }
+.w { fill: none; stroke-width: 2.4; stroke-linecap: round; }
+.w5 { stroke: var(--v5); } .w3 { stroke: var(--v3); } .wg { stroke: var(--gnd); }
+.ws { stroke: var(--sonar); } .wi { stroke: var(--i2c); } .wl { stroke: var(--spi); }
+.part { fill: var(--surface); stroke: var(--fg); stroke-width: 1.6; }
+.plate { fill: none; stroke: var(--fg); stroke-width: 3; stroke-linecap: round; }
+.t-title { font: 700 15px var(--display); fill: var(--fg); text-anchor: middle; }
+.t-sub { font: 500 11px var(--body); fill: var(--muted); text-anchor: middle; }
+.t-pin { font: 500 11px var(--mono); fill: var(--fg); }
+.t-end { text-anchor: end; }
+.t-mid { text-anchor: middle; }
+.t-part { font: 700 11px var(--mono); fill: var(--fg); }
+.tag rect { stroke: none; }
+.tag text { font: 700 10.5px var(--mono); text-anchor: middle; dominant-baseline: central; fill: var(--on-tag); }
+.tag.v5 rect { fill: var(--v5); } .tag.v3 rect { fill: var(--v3); } .tag.g rect { fill: var(--gnd); }
+
+table { border-collapse: collapse; width: 100%; min-width: 560px; font-size: 14px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+thead th { font: 600 12px var(--body); text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+tbody th { font: 600 13px var(--display); padding-top: 18px; color: var(--fg); border-bottom-color: var(--fg); }
+td code, li code { font: 500 13px var(--mono); }
+.chip { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 7px; vertical-align: -1px; }
+.note { color: var(--muted); }
+
+.checks { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.check { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; background: var(--surface); min-width: 0; }
+.check.warn { border-color: var(--v5); }
+.check h3 { font: 600 15px var(--display); margin: 0 0 4px; }
+.check p { margin: 0; color: var(--muted); font-size: 14px; }
+.steps { margin: 0; padding-left: 1.4em; display: grid; gap: 14px; }
+.steps li { padding-left: 4px; }
+.steps li::marker { font: 700 15px var(--display); color: var(--sonar); }
+.steps h3 { font: 600 15px var(--display); margin: 0 0 2px; }
+.steps p { margin: 0; color: var(--muted); font-size: 14px; max-width: 80ch; }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>NADI River Node Wiring</h1>
+    <p class="lede">ESP32 + HC-SR04 sonar + BME280 + Ra-02 LoRa, running from one 18650 cell through a TP4056 charger and MT3608 boost to 5&nbsp;V. All pins match <code>firmware/NADI_ESP32_Sonar</code>.</p>
+  </header>
+
+  <section class="card">
+    <ul class="legend">
+      <li><span class="sw" style="border-color:var(--v5)"></span>+5 V</li>
+      <li><span class="sw" style="border-color:var(--v3)"></span>3.3 V</li>
+      <li><span class="sw" style="border-color:var(--gnd)"></span>GND</li>
+      <li><span class="sw" style="border-color:var(--sonar)"></span>Sonar</li>
+      <li><span class="sw" style="border-color:var(--i2c)"></span>I²C</li>
+      <li><span class="sw" style="border-color:var(--spi)"></span>LoRa SPI</li>
+    </ul>
+    <div class="scroll">
+<svg viewBox="0 135 1200 630" role="img" aria-labelledby="dia-t">
+  <title id="dia-t">Wiring diagram of the NADI river node</title>
+
+  <!-- ===== Power chain ===== -->
+  <rect class="box" x="30" y="225" width="110" height="120" rx="10"/>
+  <text class="t-title" x="72" y="278">18650</text>
+  <text class="t-sub" x="72" y="296">3.7 V Li-ion</text>
+  <text class="t-pin t-end" x="128" y="264">+</text>
+  <text class="t-pin t-end" x="128" y="314">−</text>
+
+  <rect class="box" x="210" y="200" width="150" height="160" rx="10"/>
+  <text class="t-title" x="285" y="228">TP4056</text>
+  <text class="t-sub" x="285" y="245">HW-373 charger</text>
+  <text class="t-pin" x="220" y="264">B+</text>
+  <text class="t-pin" x="220" y="314">B−</text>
+  <text class="t-pin t-end" x="350" y="264">OUT+</text>
+  <text class="t-pin t-end" x="350" y="314">OUT−</text>
+  <text class="t-sub" x="285" y="345">USB-C 5 V charge in</text>
+
+  <rect class="box" x="430" y="200" width="150" height="160" rx="10"/>
+  <text class="t-title" x="505" y="228">MT3608</text>
+  <text class="t-sub" x="505" y="245">boost converter</text>
+  <text class="t-pin" x="440" y="264">VIN+</text>
+  <text class="t-pin" x="440" y="314">VIN−</text>
+  <text class="t-pin t-end" x="570" y="264">VOUT+</text>
+  <text class="t-pin t-end" x="570" y="314">VOUT−</text>
+  <text class="t-sub" x="505" y="345">trim pot → 5.0 V</text>
+
+  <path class="w w5" d="M140 260H210M360 260H430M580 260H660"/>
+  <path class="w wg" d="M140 310H210M360 310H430M580 310H660"/>
+
+  <!-- 5V / GND tags off the boost output -->
+  <path class="w w5" d="M600 260V231"/>
+  <g class="tag v5"><rect x="580" y="213" width="40" height="18" rx="9"/><text x="600" y="222">+5V</text></g>
+  <path class="w wg" d="M600 310V339"/>
+  <g class="tag g"><rect x="580" y="339" width="40" height="18" rx="9"/><text x="600" y="348">GND</text></g>
+  <circle class="dot" cx="600" cy="260" r="3.5"/><circle class="dot" cx="600" cy="310" r="3.5"/>
+
+  <!-- C1 electrolytic across 5V/GND at ESP32 VIN -->
+  <path class="w w5" d="M630 260V279"/>
+  <path class="plate" d="M619 279H641"/>
+  <path class="plate" d="M619 291Q630 284 641 291"/>
+  <path class="w wg" d="M630 287V310"/>
+  <circle class="dot" cx="630" cy="260" r="3.5"/><circle class="dot" cx="630" cy="310" r="3.5"/>
+  <text class="t-part" x="644" y="276">+</text>
+  <text class="t-part" x="644" y="302">C1</text>
+
+  <!-- ===== ESP32 ===== -->
+  <rect class="box" x="660" y="150" width="190" height="550" rx="12"/>
+  <text class="t-title" x="755" y="178">ESP32 DevKit</text>
+  <text class="t-sub" x="755" y="196">30-pin · WROOM-32</text>
+  <rect class="can" x="712" y="215" width="86" height="110" rx="4"/>
+  <text class="t-sub" x="755" y="274">ESP-32</text>
+  <text class="t-sub" x="740" y="600">LED on GPIO2</text>
+  <text class="t-sub" x="740" y="616">(cloud heartbeat)</text>
+
+  <text class="t-pin" x="672" y="264">VIN</text>
+  <text class="t-pin" x="672" y="314">GND</text>
+  <text class="t-pin" x="672" y="424">3V3</text>
+
+  <text class="t-pin t-end" x="838" y="234">D25</text>
+  <text class="t-pin t-end" x="838" y="274">D34</text>
+  <text class="t-pin t-end" x="838" y="432">D22</text>
+  <text class="t-pin t-end" x="838" y="460">D21</text>
+  <text class="t-pin t-end" x="838" y="544">D5</text>
+  <text class="t-pin t-end" x="838" y="572">D18</text>
+  <text class="t-pin t-end" x="838" y="600">D19</text>
+  <text class="t-pin t-end" x="838" y="628">D23</text>
+  <text class="t-pin t-end" x="838" y="656">D14</text>
+  <text class="t-pin t-end" x="838" y="684">D26</text>
+
+  <path class="w w3" d="M660 420H620"/>
+  <g class="tag v3"><rect x="580" y="411" width="40" height="18" rx="9"/><text x="600" y="420">3V3</text></g>
+
+  <!-- ===== HC-SR04 ===== -->
+  <rect class="box" x="990" y="165" width="150" height="175" rx="10"/>
+  <circle class="can" cx="1108" cy="197" r="15"/><circle class="can" cx="1108" cy="308" r="15"/>
+  <text class="t-title" x="1080" y="243">HC-SR04</text>
+  <text class="t-sub" x="1080" y="260">ultrasonic · 5 V</text>
+  <text class="t-pin" x="1000" y="199">VCC</text>
+  <text class="t-pin" x="1000" y="234">TRIG</text>
+  <text class="t-pin" x="1000" y="274">ECHO</text>
+  <text class="t-pin" x="1000" y="324">GND</text>
+
+  <path class="w w5" d="M990 195H963"/>
+  <g class="tag v5"><rect x="923" y="186" width="40" height="18" rx="9"/><text x="943" y="195">+5V</text></g>
+  <path class="w ws" d="M850 230H990"/>
+  <!-- ECHO 5V -> divider -> GPIO34 (3.3V) -->
+  <path class="w ws" d="M850 270H937M973 270H990"/>
+  <rect class="part" x="937" y="264" width="36" height="12" rx="2"/>
+  <text class="t-part t-mid" x="955" y="257">R1 1kΩ</text>
+  <circle class="dot" cx="895" cy="270" r="3.5"/>
+  <path class="w ws" d="M895 270V288"/>
+  <rect class="part" x="889" y="288" width="12" height="30" rx="2"/>
+  <text class="t-part" x="908" y="302">R2 2kΩ</text>
+  <path class="w wg" d="M895 318V345"/>
+  <g class="tag g"><rect x="875" y="345" width="40" height="18" rx="9"/><text x="895" y="354">GND</text></g>
+  <path class="w wg" d="M990 320H963"/>
+  <g class="tag g"><rect x="923" y="311" width="40" height="18" rx="9"/><text x="943" y="320">GND</text></g>
+
+  <!-- C2 ceramic across HC-SR04 VCC/GND -->
+  <g class="tag v5"><rect x="1150" y="181" width="40" height="18" rx="9"/><text x="1170" y="190">+5V</text></g>
+  <path class="w w5" d="M1170 199V236"/>
+  <path class="plate" d="M1159 236H1181M1159 245H1181"/>
+  <path class="w wg" d="M1170 245V286"/>
+  <g class="tag g"><rect x="1150" y="286" width="40" height="18" rx="9"/><text x="1170" y="295">GND</text></g>
+  <text class="t-part t-mid" x="1170" y="322">C2</text>
+
+  <!-- ===== BME280 ===== -->
+  <rect class="box" x="990" y="355" width="150" height="115" rx="10"/>
+  <text class="t-title" x="1080" y="408">BME280</text>
+  <text class="t-sub" x="1080" y="425">I²C 0x76 · 3.3 V</text>
+  <text class="t-pin" x="1000" y="376">VIN</text>
+  <text class="t-pin" x="1000" y="404">GND</text>
+  <text class="t-pin" x="1000" y="432">SCL</text>
+  <text class="t-pin" x="1000" y="460">SDA</text>
+  <path class="w w3" d="M990 372H963"/>
+  <g class="tag v3"><rect x="923" y="363" width="40" height="18" rx="9"/><text x="943" y="372">3V3</text></g>
+  <path class="w wg" d="M990 400H963"/>
+  <g class="tag g"><rect x="923" y="391" width="40" height="18" rx="9"/><text x="943" y="400">GND</text></g>
+  <path class="w wi" d="M850 428H990M850 456H990"/>
+
+  <!-- ===== Ra-02 LoRa ===== -->
+  <rect class="box" x="990" y="520" width="150" height="235" rx="10"/>
+  <path class="w wg" d="M1120 520V488M1110 478L1120 488L1130 478"/>
+  <text class="t-sub t-end" x="1104" y="496">antenna</text>
+  <text class="t-title" x="1080" y="604">Ra-02</text>
+  <text class="t-sub" x="1080" y="621">SX1278 LoRa</text>
+  <text class="t-sub" x="1080" y="637">433 MHz · 3.3 V only</text>
+  <text class="t-pin" x="1000" y="544">NSS</text>
+  <text class="t-pin" x="1000" y="572">SCK</text>
+  <text class="t-pin" x="1000" y="600">MISO</text>
+  <text class="t-pin" x="1000" y="628">MOSI</text>
+  <text class="t-pin" x="1000" y="656">RST</text>
+  <text class="t-pin" x="1000" y="684">DIO0</text>
+  <text class="t-pin" x="1000" y="712">3.3V</text>
+  <text class="t-pin" x="1000" y="740">GND</text>
+  <path class="w wl" d="M850 540H990M850 568H990M850 596H990M850 624H990M850 652H990M850 680H990"/>
+  <path class="w w3" d="M990 708H963"/>
+  <g class="tag v3"><rect x="923" y="699" width="40" height="18" rx="9"/><text x="943" y="708">3V3</text></g>
+  <path class="w wg" d="M990 736H963"/>
+  <g class="tag g"><rect x="923" y="727" width="40" height="18" rx="9"/><text x="943" y="736">GND</text></g>
+
+  <!-- pin heads drawn last so they sit on top of wires -->
+  <g>
+    <circle class="pin" cx="140" cy="260" r="4"/><circle class="pin" cx="140" cy="310" r="4"/>
+    <circle class="pin" cx="210" cy="260" r="4"/><circle class="pin" cx="210" cy="310" r="4"/>
+    <circle class="pin" cx="360" cy="260" r="4"/><circle class="pin" cx="360" cy="310" r="4"/>
+    <circle class="pin" cx="430" cy="260" r="4"/><circle class="pin" cx="430" cy="310" r="4"/>
+    <circle class="pin" cx="580" cy="260" r="4"/><circle class="pin" cx="580" cy="310" r="4"/>
+    <circle class="pin" cx="660" cy="260" r="4"/><circle class="pin" cx="660" cy="310" r="4"/><circle class="pin" cx="660" cy="420" r="4"/>
+    <circle class="pin" cx="850" cy="230" r="4"/><circle class="pin" cx="850" cy="270" r="4"/>
+    <circle class="pin" cx="850" cy="428" r="4"/><circle class="pin" cx="850" cy="456" r="4"/>
+    <circle class="pin" cx="850" cy="540" r="4"/><circle class="pin" cx="850" cy="568" r="4"/><circle class="pin" cx="850" cy="596" r="4"/>
+    <circle class="pin" cx="850" cy="624" r="4"/><circle class="pin" cx="850" cy="652" r="4"/><circle class="pin" cx="850" cy="680" r="4"/>
+    <circle class="pin" cx="990" cy="195" r="4"/><circle class="pin" cx="990" cy="230" r="4"/><circle class="pin" cx="990" cy="270" r="4"/><circle class="pin" cx="990" cy="320" r="4"/>
+    <circle class="pin" cx="990" cy="372" r="4"/><circle class="pin" cx="990" cy="400" r="4"/><circle class="pin" cx="990" cy="428" r="4"/><circle class="pin" cx="990" cy="456" r="4"/>
+    <circle class="pin" cx="990" cy="540" r="4"/><circle class="pin" cx="990" cy="568" r="4"/><circle class="pin" cx="990" cy="596" r="4"/><circle class="pin" cx="990" cy="624" r="4"/>
+    <circle class="pin" cx="990" cy="652" r="4"/><circle class="pin" cx="990" cy="680" r="4"/><circle class="pin" cx="990" cy="708" r="4"/><circle class="pin" cx="990" cy="736" r="4"/>
+  </g>
+</svg>
+    </div>
+    <p class="cap">Tags with the same name are the same breadboard rail. ESP32 pins are drawn in signal order, not in their order on the board; use the silkscreen labels (D25, D34…).</p>
+  </section>
+
+  <section class="card">
+    <h2 style="margin-bottom:6px">On the breadboard</h2>
+    <p class="lede" style="margin:0 0 14px">Top rails carry +5 V and GND, bottom rails carry 3.3 V and GND. The ESP32 leaves one free hole per pin: row <b>a</b> for the top header, row <b>j</b> for the bottom one. The Ra-02 is turned 180° so its SPI pins face the ESP32's SPI pins.</p>
+    <div class="filters" role="group" aria-label="Show wires">
+      <button type="button" id="f-all" data-f="all" aria-pressed="true">All wires</button>
+      <button type="button" id="f-power" data-f="power" aria-pressed="false">Power</button>
+      <button type="button" id="f-sonar" data-f="sonar" aria-pressed="false">Sonar</button>
+      <button type="button" id="f-i2c" data-f="i2c" aria-pressed="false">BME280</button>
+      <button type="button" id="f-lora" data-f="lora" aria-pressed="false">LoRa</button>
+    </div>
+    <div class="scroll">
+      <svg id="bb" viewBox="0 0 960 505" role="img" aria-label="Breadboard layout of the NADI river node"></svg>
+    </div>
+    <p class="info" id="bb-info">Hover or tap a wire to see what it connects.</p>
+    <p class="cap">If your rails have a gap in the red/blue line halfway along, they are split: bridge each rail across the gap with a short jumper.</p>
+  </section>
+
+  <section class="card">
+    <h2 style="margin-bottom:6px">Receiver board (board B)</h2>
+    <p class="lede" style="margin:0 0 14px">Your second ESP32 + Ra-02. Same pins as the node, so the same <code>LoRa.setPins(5, 14, 26)</code> works on both. Only the Ra-02 and its power: no sonar, BME280, battery or boost. It runs <code>firmware/NADI_LoRa_Receiver</code>, stays where there is Wi-Fi, and its USB serial shows every packet even when the internet is down.</p>
+    <div class="scroll">
+      <svg id="bb-rx" viewBox="0 100 960 305" role="img" aria-label="Breadboard layout of the LoRa receiver"></svg>
+    </div>
+    <p class="info" id="bb-rx-info">Hover or tap a wire to see what it connects.</p>
+    <p class="cap">8 jumpers: 6 signal (NSS, SCK, MISO, MOSI, RST, DIO0) plus Ra-02 3.3V and GND. The ESP32's own 3V3 and GND pins feed the rails.</p>
+  </section>
+
+  <section class="card">
+    <h2 style="margin-bottom:6px">In the enclosure</h2>
+    <p class="lede" style="margin:0 0 14px">From <code>hardware/enclosure/nadi_sensor_enclosure.scad</code> (NADI-HW-01 Rev A), drawn to scale, top view, back of the box at the top. The 830-point breadboard (165 × 55 mm) does not fit the 106 × 74 mm cavity, so the same circuit moves onto the 96 × 64 mm perfboard tray.</p>
+    <div class="plans">
+      <figure><svg id="plan-tray" viewBox="0 0 490 430" role="img" aria-label="Tray level layout"></svg>
+        <figcaption>Tray level: perfboard on four M3 standoffs, 26 mm above the floor.</figcaption></figure>
+      <figure><svg id="plan-floor" viewBox="0 0 490 430" role="img" aria-label="Floor level layout"></svg>
+        <figcaption>Floor level, under the tray: sonar insert and battery.</figcaption></figure>
+    </div>
+    <div class="checks" style="margin-top:16px">
+      <div class="check"><h3>Ra-02 under the SMA hole</h3><p>The lid has a 6.5 mm hole at (96, 60) for a u.FL-to-SMA bulkhead. Keep the Ra-02 in that corner so the pigtail reaches.</p></div>
+      <div class="check"><h3>Sonar on the floor insert</h3><p>The HC-SR04 sits on insert A, cans down through the floor window. Run its 4 wires up to the tray.</p></div>
+      <div class="check"><h3>BME280 outside</h3><p>It goes in the radiation shield on the pole. Its cable enters through the PG7 gland on the right wall, below the tray.</p></div>
+      <div class="check warn"><h3>Battery space is tight</h3><p>Behind the sonar insert the floor strip is 19.5 mm deep. A bare 18650 (Ø 18.4 mm) with a strap fits; a 21 mm holder does not.</p></div>
+      <div class="check"><h3>C1 size</h3><p>A 10&nbsp;000 µF can is roughly 18 mm across and 35 mm long. There is about 31 mm between tray and lid, so lay it flat.</p></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2 style="margin-bottom:6px">Bench test</h2>
+    <p class="lede" style="margin:0 0 14px">Two boards, point-to-point LoRa. <b>Board A</b> is the river node (sonar, BME280, Ra-02, no Wi-Fi). <b>Board B</b> is the receiver (ESP32 + Ra-02 only); it uses Wi-Fi only to upload to the dashboard. Do the steps in order; each one assumes the one before passed.</p>
+    <ol class="steps">
+      <li><h3>Power, before the ESP32 goes in</h3><p>Multimeter on DC volts. Cell at <code>B+</code>/<code>B−</code>: 3.0–4.2 V. <code>OUT+</code>/<code>OUT−</code>: same. Turn the MT3608 pot until <code>VOUT</code> reads 5.0 V. Then plug in the ESP32: the 5 V rail must stay above 4.8 V and the ESP32 <code>3V3</code> pin must read 3.2–3.4 V. A low reading tells you which stage is bad.</p></li>
+      <li><h3>Self-test board A</h3><p>Flash <code>firmware/NADI_SelfTest</code>, open Serial Monitor at 115200, point the sonar at a wall. You get PASS/FAIL for POWER, SONAR, BME280 and LORA, and each FAIL names the wire or part to check.</p></li>
+      <li><h3>Self-test board B</h3><p>Same sketch. Only POWER and LORA matter; SONAR and BME280 fail because board B has none.</p></li>
+      <li><h3>Radio link, both directions</h3><p>Leave board B in the self-test live mode (it listens). Press EN on board A: it sends <code>NADI-SELFTEST</code> and board B prints <code>[LoRa RX] NADI-SELFTEST RSSI … SNR …</code>. Then press EN on board B and watch board A. Both directions working proves both radios can send and receive.</p></li>
+      <li><h3>Sensor truth</h3><p>In live mode, hold a flat board at 50, 100 and 150 cm (tape measure). Readings within ±2 cm pass. Closer than 25 cm is the blind zone and the node reports <code>sensor_fault</code> on purpose. BME280: temperature within 1–2 °C of a thermometer; breathe on it and humidity jumps.</p></li>
+      <li><h3>Real firmware</h3><p>Board A: <code>NADI_ESP32_Sonar</code>; it prints <code>[LoRa TX] … OK</code> every 5 s and blinks. Board B: <code>NADI_LoRa_Receiver</code>; it prints <code>[LoRa RX]</code> then <code>[HTTP POST] … -&gt; 200</code>, and the dashboard updates.</p></li>
+      <li><h3>Prove the node needs no Wi-Fi</h3><p>Board A has no Wi-Fi code at all. Turn the router or hotspot off: board A keeps blinking and board B keeps printing <code>[LoRa RX]</code>. Only the upload stops (<code>[HTTP] Skipped</code>), and after 60 s the dashboard shows the node offline. Turn it back on and uploads resume.</p></li>
+      <li><h3>Range walk</h3><p>Run board A from the battery, carry board B on a laptop and walk away, noting RSSI and SNR. At SF9 the link holds down to about −120 dBm RSSI and −12 dB SNR; keep 5 dB of SNR spare for rain and foliage.</p></li>
+    </ol>
+    <div class="check" style="margin-top:14px"><h3>Is the part faulty, or the wiring?</h3><p>You have two of each ESP32 and Ra-02. When a part FAILs, swap it with the same part from the other board and re-run the self-test. If the FAIL moves with the part, the part is faulty. If it stays on the board, it's the wiring.</p></div>
+  </section>
+
+  <section class="card">
+    <h2>Pin by pin</h2>
+    <div class="scroll">
+    <table>
+      <thead><tr><th>From</th><th>To</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><th colspan="3">Power</th></tr>
+        <tr><td><span class="chip" style="background:var(--v5)"></span>18650 +</td><td>TP4056 <code>B+</code></td><td class="note"></td></tr>
+        <tr><td><span class="chip" style="background:var(--gnd)"></span>18650 −</td><td>TP4056 <code>B−</code></td><td class="note"></td></tr>
+        <tr><td><span class="chip" style="background:var(--v5)"></span>TP4056 <code>OUT+</code></td><td>MT3608 <code>VIN+</code></td><td class="note">~3.0–4.2 V from the cell</td></tr>
+        <tr><td><span class="chip" style="background:var(--gnd)"></span>TP4056 <code>OUT−</code></td><td>MT3608 <code>VIN−</code></td><td class="note"></td></tr>
+        <tr><td><span class="chip" style="background:var(--v5)"></span>MT3608 <code>VOUT+</code></td><td>ESP32 <code>VIN</code> + red rail</td><td class="note">5.0 V rail</td></tr>
+        <tr><td><span class="chip" style="background:var(--gnd)"></span>MT3608 <code>VOUT−</code></td><td>ESP32 <code>GND</code> + blue rail</td><td class="note">One common ground for every module</td></tr>
+        <tr><td>C1 electrolytic (10&nbsp;000&nbsp;µF?)</td><td>Long leg to 5 V, stripe leg to GND</td><td class="note">Close to ESP32 VIN. Soaks up Wi-Fi/LoRa current spikes so the ESP32 does not brown out.</td></tr>
+        <tr><td><span class="chip" style="background:var(--v3)"></span>ESP32 <code>3V3</code></td><td>3.3 V rail</td><td class="note">Feeds BME280 and Ra-02 only</td></tr>
+
+        <tr><th colspan="3">HC-SR04 sonar</th></tr>
+        <tr><td><span class="chip" style="background:var(--v5)"></span><code>VCC</code></td><td>5 V rail</td><td class="note">Needs 5 V; 3.3 V gives weak or no echoes</td></tr>
+        <tr><td><span class="chip" style="background:var(--sonar)"></span><code>TRIG</code></td><td>ESP32 <code>D25</code> (GPIO25)</td><td class="note"><code>TRIG_PIN 25</code></td></tr>
+        <tr><td><span class="chip" style="background:var(--sonar)"></span><code>ECHO</code></td><td>R1 1&nbsp;kΩ → ESP32 <code>D34</code> (GPIO34)</td><td class="note"><code>ECHO_PIN 34</code>. Echo is 5 V; the divider drops it to 3.3 V.</td></tr>
+        <tr><td>R2 2&nbsp;kΩ</td><td>Between <code>D34</code> and GND</td><td class="note">5 V × 2k / (1k + 2k) = 3.33 V</td></tr>
+        <tr><td><span class="chip" style="background:var(--gnd)"></span><code>GND</code></td><td>GND rail</td><td class="note"></td></tr>
+        <tr><td>C2 ceramic (10&nbsp;µF?)</td><td>Across HC-SR04 <code>VCC</code>–<code>GND</code></td><td class="note">As close to the sensor pins as it fits. No polarity.</td></tr>
+
+        <tr><th colspan="3">BME280</th></tr>
+        <tr><td><span class="chip" style="background:var(--v3)"></span><code>VIN</code></td><td>3.3 V rail</td><td class="note">This purple board has no regulator</td></tr>
+        <tr><td><span class="chip" style="background:var(--gnd)"></span><code>GND</code></td><td>GND rail</td><td class="note"></td></tr>
+        <tr><td><span class="chip" style="background:var(--i2c)"></span><code>SCL</code></td><td>ESP32 <code>D22</code> (GPIO22)</td><td class="note"><code>Wire.begin(21, 22)</code>, address 0x76 or 0x77</td></tr>
+        <tr><td><span class="chip" style="background:var(--i2c)"></span><code>SDA</code></td><td>ESP32 <code>D21</code> (GPIO21)</td><td class="note"></td></tr>
+
+        <tr><th colspan="3">Ra-02 LoRa</th></tr>
+        <tr><td><span class="chip" style="background:var(--v3)"></span><code>3.3V</code></td><td>3.3 V rail</td><td class="note">Never 5 V</td></tr>
+        <tr><td><span class="chip" style="background:var(--gnd)"></span><code>GND</code></td><td>GND rail</td><td class="note">Either GND pad works</td></tr>
+        <tr><td><span class="chip" style="background:var(--spi)"></span><code>NSS</code></td><td>ESP32 <code>D5</code> (GPIO5)</td><td class="note">Chip select</td></tr>
+        <tr><td><span class="chip" style="background:var(--spi)"></span><code>SCK</code></td><td>ESP32 <code>D18</code> (GPIO18)</td><td class="note">VSPI clock</td></tr>
+        <tr><td><span class="chip" style="background:var(--spi)"></span><code>MISO</code></td><td>ESP32 <code>D19</code> (GPIO19)</td><td class="note"></td></tr>
+        <tr><td><span class="chip" style="background:var(--spi)"></span><code>MOSI</code></td><td>ESP32 <code>D23</code> (GPIO23)</td><td class="note"></td></tr>
+        <tr><td><span class="chip" style="background:var(--spi)"></span><code>RST</code></td><td>ESP32 <code>D14</code> (GPIO14)</td><td class="note"></td></tr>
+        <tr><td><span class="chip" style="background:var(--spi)"></span><code>DIO0</code></td><td>ESP32 <code>D26</code> (GPIO26)</td><td class="note">TX/RX done interrupt</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </section>
+
+  <section>
+    <h2 style="margin-bottom:12px">Before you power it</h2>
+    <div class="checks">
+      <div class="check warn"><h3>Set the MT3608 to 5.0 V first</h3><p>Turn the trim pot with only the multimeter on <code>VOUT</code>. These boards can ship set well above 5 V, which kills the ESP32 and sonar.</p></div>
+      <div class="check warn"><h3>Ra-02 and BME280 are 3.3 V parts</h3><p>Both go on the ESP32 <code>3V3</code> pin, never the 5 V rail.</p></div>
+      <div class="check warn"><h3>Antenna on before LoRa transmits</h3><p>Sending without the antenna can damage the Ra-02 power amplifier.</p></div>
+      <div class="check"><h3>Check the capacitor markings</h3><p>Ceramic discs print a code: <code>104</code> = 0.1 µF, <code>105</code> = 1 µF, <code>106</code> = 10 µF. Electrolytics print the value on the can. 10&nbsp;000 µF is very large; 1000 µF is more usual. A huge can makes the MT3608 slow to start.</p></div>
+      <div class="check"><h3>Electrolytic polarity</h3><p>The stripe side is negative and goes to GND. Reversed, it can bulge or pop.</p></div>
+      <div class="check"><h3>Both radios must match</h3><p>433 MHz, SF9, 125 kHz, sync word <code>0x4E</code>, and the same <code>LORA_HMAC_KEY</code> in both <code>secrets.h</code> files. Any mismatch and the receiver hears nothing or rejects packets.</p></div>
+    </div>
+  </section>
+</div>
+
+<script>
+const NS = "http://www.w3.org/2000/svg";
+function mk(p, tag, a, txt) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in a) e.setAttribute(k, a[k]);
+  if (txt != null) e.textContent = txt;
+  p.appendChild(e);
+  return e;
+}
+
+/* ---------- Breadboard (830-point, 63 columns) ---------- */
+function drawBB(svgId, rx) {
+  const svg = document.getElementById(svgId);
+  const P = 14, X0 = 58, YT = 150;
+  const R = { tp: 0, tn: 1, a: 2.6, b: 3.6, c: 4.6, d: 5.6, e: 6.6, f: 9.6, g: 10.6, h: 11.6, i: 12.6, j: 13.6, bn: 15.2, bp: 16.2 };
+  const X = c => X0 + (c - 1) * P;
+  const Y = r => YT + (typeof r === "number" ? r : R[r]) * P;
+  const H = (r, c) => ({ x: X(c), y: Y(r) });
+  const gB = mk(svg, "g", {}), gP = mk(svg, "g", {}), gW = mk(svg, "g", {}), gR = mk(svg, "g", {});
+  const mid = (Y("e") + Y("f")) / 2;
+  const t = (g, x, y, s, cls) => mk(g, "text", { x, y, class: cls }, s);
+  const box = (g, x0, y0, x1, y1, cls, rx = 3) => mk(g, "rect", { x: x0, y: y0, width: x1 - x0, height: y1 - y0, rx, class: cls });
+  const pin = (r, c) => mk(gP, "rect", { x: X(c) - 2.6, y: Y(r) - 2.6, width: 5.2, height: 5.2, class: "pinhd" });
+
+  // board, groove, rail stripes, holes
+  const bx = X(1) - 1.3 * P, by = Y("tp") - 1.2 * P;
+  box(gB, bx, by, X(63) + 1.3 * P, Y("bp") + 1.2 * P, "bb-body", 8);
+  box(gB, bx, Y("e") + 0.7 * P, X(63) + 1.3 * P, Y("f") - 0.7 * P, "bb-groove", 0);
+  [[Y("tp") - 0.65 * P, "v5"], [Y("tn") + 0.62 * P, "gnd"], [Y("bn") - 0.62 * P, "gnd"], [Y("bp") + 0.65 * P, "v3"]]
+    .forEach(([y, k]) => mk(gB, "line", { x1: X(1) - 0.4 * P, x2: X(63) + 0.4 * P, y1: y, y2: y, class: "rail-line s-" + k }));
+  "abcdefghij".split("").forEach(r => {
+    for (let c = 1; c <= 63; c++) mk(gB, "rect", { x: X(c) - 2.4, y: Y(r) - 2.4, width: 4.8, height: 4.8, rx: 1, class: "bb-hole" });
+    t(gB, X(1) - 0.85 * P, Y(r) + 2.5, r, "bb-num");
+    t(gB, X(63) + 0.85 * P, Y(r) + 2.5, r, "bb-num");
+  });
+  ["tp", "tn", "bn", "bp"].forEach(r => {
+    for (let c = 1; c <= 63; c++) if (c % 6) mk(gB, "rect", { x: X(c) - 2.4, y: Y(r) - 2.4, width: 4.8, height: 4.8, rx: 1, class: "bb-hole" });
+  });
+  [1, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60].forEach(c => {
+    t(gB, X(c), Y(1.85) + 2.5, c, "bb-num");
+    t(gB, X(c), Y(14.45) + 2.5, c, "bb-num");
+  });
+  [["tp", "+5V", "--j5"], ["tn", "GND", "--js"], ["bn", "GND", "--js"], ["bp", "3V3", "--j3"]]
+    .forEach(([r, s, v]) => mk(gB, "text", { x: bx - 5, y: Y(r) + 3, class: "rail-name", style: `fill:var(${v})` }, s));
+
+  const hc = i => ({ x: X(33 + i), y: 113 });
+  const by2 = Y("bp") + 2.4 * P;
+  const bme = i => ({ x: X(14 + i), y: by2 + 8 });
+  const yb = Y("bp") + 2.6 * P;
+  if (rx) t(gP, X(1), Y("tp") - 1.9 * P, "Powered from USB-C (laptop or phone charger). No sensors, no battery.", "off-s");
+  // ESP32 DevKit, 30-pin, USB-C to the left (as on your board)
+  box(gP, X(0.4), Y(2.85), X(19.4), Y(13.35), "c-black", 4);
+  box(gP, X(-0.9), mid - 12, X(1.5), mid + 12, "c-metal", 5);
+  box(gP, X(9), Y(4.6), X(15.8), Y(11.6), "c-metal", 3);
+  t(gP, X(12.4), mid, "ESP-32", "ink");
+  t(gP, X(12.4), mid + 10, "WROOM-32", "ink-s");
+  t(gP, X(5.4), mid + 3, "ESP32 DevKit", "silk-l");
+  box(gP, X(1.9) - 5, Y(4.7) - 5, X(1.9) + 5, Y(4.7) + 5, "c-metal", 2);
+  box(gP, X(1.9) - 5, Y(11.5) - 5, X(1.9) + 5, Y(11.5) + 5, "c-metal", 2);
+  ["VIN","GND","D13","D12","D14","D27","D26","D25","D33","D32","D35","D34","VN","VP","EN"]
+    .forEach((n, i) => { pin("b", 3 + i); t(gP, X(3 + i), Y("b") + 10, n, "silk"); });
+  ["3V3","GND","D15","D2","D4","RX2","TX2","D5","D18","D19","D21","RX0","TX0","D22","D23"]
+    .forEach((n, i) => { pin("i", 3 + i); t(gP, X(3 + i), Y("i") - 5, n, "silk"); });
+
+  // Ra-02 on its adapter, turned 180°
+  box(gP, X(21.35), Y("c") - 0.7 * P, X(29.65), Y("h") + 0.7 * P, "c-blue", 3);
+  box(gP, X(22.7), Y(5.6), X(28.3), Y(10.6), "c-metal", 2);
+  t(gP, X(25.5), mid, "Ra-02", "ink");
+  t(gP, X(25.5), mid + 10, "SX1278 · 433 MHz", "ink-s");
+  ["GND","DIO3","DIO2","DIO1","DIO0","RST","3.3V","GND"].forEach((n, i) => { pin("c", 22 + i); t(gP, X(22 + i), Y("c") + 9, n, "silk"); });
+  ["GND","DIO4","DIO5","SCK","MISO","MOSI","NSS","GND"].forEach((n, i) => { pin("h", 22 + i); t(gP, X(22 + i), Y("h") - 5, n, "silk"); });
+
+  if (!rx) {
+  // TP4056 HW-373
+  box(gP, X(40.3), Y("c") - 0.65 * P, X(49.7), Y("h") + 0.65 * P, "c-blue", 3);
+  box(gP, X(39.4), mid - 10, X(41.2), mid + 10, "c-metal", 3);
+  box(gP, X(44.2), mid - 10, X(46), mid + 10, "c-chip", 1);
+  t(gP, X(45), Y(10.4), "TP4056", "silk-l");
+  t(gP, X(45), Y(11.1), "HW-373", "silk");
+  [["c", 41, "B+"], ["h", 41, "B−"], ["c", 49, "OUT+"], ["h", 49, "OUT−"]].forEach(([r, c, n]) => {
+    pin(r, c);
+    mk(gP, "text", { x: X(c) + (c === 41 ? 6 : -6), y: Y(r) + 2, class: "silk", "text-anchor": c === 41 ? "start" : "end" }, n);
+  });
+
+  // MT3608 boost
+  box(gP, X(51.3), Y("c") - 0.65 * P, X(63.7), Y("h") + 0.65 * P, "c-blue", 3);
+  box(gP, X(55.6), mid - 17, X(58.6), mid + 17, "c-chip", 5);
+  box(gP, X(59.4), Y(5.4), X(61.4), Y(7.2), "c-pot", 2);
+  mk(gP, "circle", { cx: X(60.4), cy: Y(6.3), r: 4, class: "c-metal" });
+  t(gP, X(57.1), Y(10.5), "MT3608", "silk-l");
+  t(gP, X(60.4), Y(7.9), "set 5.0 V", "silk");
+  [["c", 52, "VIN+"], ["h", 52, "VIN−"], ["c", 62, "VOUT+"], ["h", 62, "VOUT−"]].forEach(([r, c, n]) => {
+    pin(r, c);
+    mk(gP, "text", { x: X(c) + (c === 52 ? 6 : -6), y: Y(r) + 2, class: "silk", "text-anchor": c === 52 ? "start" : "end" }, n);
+  });
+
+  // HC-SR04, off-board on a 4-wire lead
+  box(gP, X(25.6), 8, X(43.3), 118, "c-blue", 6);
+  [X(29.35), X(39.55)].forEach(cx => {
+    mk(gP, "circle", { cx, cy: 58, r: 40, class: "c-metal" });
+    mk(gP, "circle", { cx, cy: 58, r: 30, class: "c-mesh" });
+  });
+  box(gP, X(34.45) - 11, 60, X(34.45) + 11, 70, "c-metal", 5);
+  t(gP, X(34.45), 32, "HC-SR04", "silk-l");
+  ["VCC", "Trig", "Echo", "Gnd"].forEach((n, i) => {
+    mk(gP, "circle", { cx: hc(i).x, cy: hc(i).y, r: 3, class: "pinhd" });
+    t(gP, hc(i).x, 105, n, "silk");
+  });
+  t(gP, X(44.3), 52, "HC-SR04 sonar", "off-t");
+  t(gP, X(44.3), 68, "on a 4-wire lead, faces down", "off-s");
+  t(gP, X(44.3), 82, "through the box floor", "off-s");
+
+  // BME280, off-board
+  box(gP, X(13.4), by2, X(17.6), by2 + 80, "c-purple", 4);
+  ["VIN", "GND", "SCL", "SDA"].forEach((n, i) => {
+    mk(gP, "circle", { cx: bme(i).x, cy: bme(i).y, r: 3, class: "pinhd" });
+    t(gP, bme(i).x, by2 + 20, n, "silk");
+  });
+  box(gP, X(15.5) - 6, by2 + 42, X(15.5) + 6, by2 + 54, "c-metal", 1);
+  t(gP, X(15.5), by2 + 70, "BME280", "silk-l");
+  t(gP, X(18.3), by2 + 30, "BME280", "off-t");
+  t(gP, X(18.3), by2 + 46, "in the radiation shield,", "off-s");
+  t(gP, X(18.3), by2 + 60, "cable through the PG7 gland", "off-s");
+
+  // 18650 cell, off-board
+  box(gP, X(38.4), yb, X(51.6), yb + 26, "c-cell", 13);
+  box(gP, X(38.4) - 5, yb + 8, X(38.4) + 2, yb + 18, "c-metal", 2);
+  t(gP, X(45), yb + 16, "18650 · 3.7 V", "silk-l");
+  t(gP, X(40), yb + 16, "+", "silk-l");
+  t(gP, X(52.4), yb + 10, "18650 cell", "off-t");
+  t(gP, X(52.4), yb + 25, "− goes to B− only,", "off-s");
+  t(gP, X(52.4), yb + 39, "never the GND rail", "off-s");
+
+  // C1 electrolytic, on the top rails beside ESP32 VIN
+  const c1 = { x: X(1.4), y: Y("tp") - 2.7 * P };
+  mk(gP, "path", { d: `M${c1.x - 6} ${c1.y + 10}L${X(1)} ${Y("tp")}M${c1.x + 6} ${c1.y + 10}L${X(2)} ${Y("tn")}`, class: "lead" });
+  mk(gP, "circle", { cx: c1.x, cy: c1.y, r: 16, class: "c-can" });
+  mk(gP, "path", { d: `M${c1.x + 6} ${c1.y - 15}A16 16 0 0 1 ${c1.x + 6} ${c1.y + 15}Z`, class: "c-metal" });
+  t(gP, c1.x - 5, c1.y + 3, "+", "silk-l");
+  t(gP, c1.x + 24, c1.y - 6, "C1", "off-t");
+  t(gP, c1.x + 24, c1.y + 8, "electrolytic, stripe (grey) to GND", "off-s");
+
+  // C2 ceramic across the top rails, beside the sonar VCC
+  mk(gP, "path", { d: `M${X(31)} ${Y("tp")}V${Y("tn")}`, class: "lead" });
+  mk(gP, "ellipse", { cx: X(31), cy: (Y("tp") + Y("tn")) / 2, rx: 7, ry: 9, class: "c-cer" });
+  t(gR, X(31) - 13, Y("tn") + 1, "C2", "lbl");
+
+  // ECHO divider: R1 1k (d34–d38), R2 2k (c38 → GND rail at 40)
+  const res = (a, b, bands, name, lx, ly) => {
+    const g = mk(gR, "g", {});
+    mk(g, "path", { d: `M${a.x} ${a.y}L${b.x} ${b.y}`, class: "lead" });
+    const cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
+    const ang = Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI;
+    const body = mk(g, "g", { transform: `translate(${cx} ${cy}) rotate(${ang})` });
+    mk(body, "rect", { x: -13, y: -4.5, width: 26, height: 9, rx: 4, class: "c-res" });
+    bands.forEach((col, i) => mk(body, "rect", { x: -8 + i * 4.5, y: -4.5, width: 2.2, height: 9, fill: col }));
+    t(gR, lx, ly, name, "lbl");
+  };
+  res(H("d", 34), H("d", 38), ["#7a4a1e", "#1c1c1c", "#c62828", "#c9a227"], "R1 1kΩ", X(36), Y("e") + 16);
+  res(H("c", 38), H("tn", 40), ["#c62828", "#1c1c1c", "#c62828", "#c9a227"], "R2 2kΩ", X(42.6), Y("a") + 3);
+  } // end node-only parts
+
+  // jumper wires: [group, colour, from, to, label, shape]
+  const W = [
+    ["power", "v5", H("a", 3), H("tp", 3), "ESP32 VIN → +5V rail"],
+    ["power", "gnd", H("a", 4), H("tn", 4), "ESP32 GND → GND rail (top)"],
+    ["power", "v3", H("j", 3), H("bp", 3), "ESP32 3V3 → 3V3 rail"],
+    ["power", "gnd", H("j", 4), H("bn", 4), "ESP32 GND → GND rail (bottom)"],
+    ["power", "v5", H("a", 49), H("a", 52), "TP4056 OUT+ → MT3608 VIN+", -1],
+    ["power", "gnd", H("j", 49), H("j", 52), "TP4056 OUT− → MT3608 VIN−", 1],
+    ["power", "v5", H("a", 62), H("tp", 62), "MT3608 VOUT+ → +5V rail"],
+    ["power", "gnd", H("j", 62), H("bn", 62), "MT3608 VOUT− → GND rail"],
+    ["power", "v5", { x: X(39.5), y: yb }, H("b", 41), "18650 + → TP4056 B+",
+      `M${X(39.5)} ${yb}L${X(39.5)} ${Y("b")}L${X(41)} ${Y("b")}`],
+    ["power", "gnd", { x: X(41), y: yb }, H("j", 41), "18650 − → TP4056 B− (not the GND rail)"],
+    ["sonar", "v5", hc(0), H("tp", 33), "HC-SR04 VCC → +5V rail"],
+    ["sonar", "sonar", hc(1), H("a", 10), "HC-SR04 TRIG → D25 (GPIO25)", 128],
+    ["sonar", "sonar", hc(2), H("a", 34), "HC-SR04 ECHO → R1 (column 34)"],
+    ["sonar", "gnd", hc(3), H("tn", 41), "HC-SR04 GND → GND rail"],
+    ["sonar", "sonar", H("a", 38), H("a", 14), "Divider (column 38, 3.3 V) → D34 (GPIO34)", -1],
+    ["i2c", "v3", bme(0), H("bp", 14), "BME280 VIN → 3V3 rail"],
+    ["i2c", "gnd", bme(1), H("bn", 15), "BME280 GND → GND rail"],
+    ["i2c", "i2c", bme(2), H("j", 16), "BME280 SCL → D22 (GPIO22)"],
+    ["i2c", "i2c", bme(3), H("j", 13), "BME280 SDA → D21 (GPIO21)"],
+    ["lora", "spi", H("j", 10), H("j", 28), "D5 (GPIO5) → Ra-02 NSS", 1],
+    ["lora", "spi", H("j", 11), H("j", 25), "D18 (GPIO18) → Ra-02 SCK", 1],
+    ["lora", "spi", H("j", 12), H("j", 26), "D19 (GPIO19) → Ra-02 MISO", 1],
+    ["lora", "spi", H("j", 17), H("j", 27), "D23 (GPIO23) → Ra-02 MOSI", 1],
+    ["lora", "spi", H("a", 9), H("a", 26), "D26 (GPIO26) → Ra-02 DIO0", -1],
+    ["lora", "spi", H("a", 7), H("a", 27), "D14 (GPIO14) → Ra-02 RST", -1],
+    ["lora", "v3", H("b", 28), H("bp", 31), "Ra-02 3.3V → 3V3 rail (never 5 V)",
+      `M${X(28)} ${Y("b")}C${X(30.6)} ${Y("b")} ${X(30.6)} ${Y("bp")} ${X(31)} ${Y("bp")}`],
+    ["lora", "gnd", H("a", 29), H("tn", 29), "Ra-02 GND → GND rail"],
+  ];
+  const pathFor = (a, b, s) => {
+    if (typeof s === "string") return s;
+    if (s === 1 || s === -1) {
+      const d = s * (16 + 0.13 * Math.abs(b.x - a.x));
+      return `M${a.x} ${a.y}C${a.x} ${a.y + d} ${b.x} ${b.y + d} ${b.x} ${b.y}`;
+    }
+    const my = typeof s === "number" ? s : (a.y + b.y) / 2;
+    return `M${a.x} ${a.y}C${a.x} ${my} ${b.x} ${my} ${b.x} ${b.y}`;
+  };
+  W.filter(([g, , , , label]) => !rx || g === "lora" || label.startsWith("ESP32 GND") || label.startsWith("ESP32 3V3")).forEach(([g, k, a, b, label, shape]) => {
+    const w = mk(gW, "g", { class: "wire", "data-g": g, "data-t": label, tabindex: 0 });
+    mk(w, "title", {}, label);
+    const d = pathFor(a, b, shape);
+    mk(w, "path", { d, class: "halo" });
+    mk(w, "path", { d, class: "wp k-" + k });
+    [a, b].forEach(p => mk(w, "circle", { cx: p.x, cy: p.y, r: 2.6, class: "tip" }));
+  });
+  svg.appendChild(gR); // resistors and labels above the wires
+
+  const info = document.getElementById(svgId + "-info");
+  const show = e => { const w = e.target.closest && e.target.closest(".wire"); if (w) info.textContent = w.dataset.t; };
+  gW.addEventListener("mouseover", show);
+  gW.addEventListener("click", show);
+  gW.addEventListener("focusin", show);
+  svg.closest("section").querySelectorAll(".filters button").forEach(btn => btn.addEventListener("click", () => {
+    const f = btn.dataset.f;
+    svg.closest("section").querySelectorAll(".filters button").forEach(o => o.setAttribute("aria-pressed", o === btn));
+    gW.querySelectorAll(".wire").forEach(w => w.classList.toggle("dim", f !== "all" && w.dataset.g !== f));
+  }));
+}
+drawBB("bb", false);
+drawBB("bb-rx", true);
+
+/* ---------- Enclosure plans, from nadi_sensor_enclosure.scad (mm) ---------- */
+function plan(id, layer) {
+  const svg = document.getElementById(id);
+  const s = 3.4, ox = 60, oy = 10;
+  const PX = x => ox + x * s, PY = y => oy + (120 - y) * s;
+  const rect = (x, y, w, h, cls, rx = 0) => mk(svg, "rect", { x: PX(x), y: PY(y + h), width: w * s, height: h * s, rx: rx * s, class: cls });
+  const circ = (x, y, d, cls) => mk(svg, "circle", { cx: PX(x), cy: PY(y), r: d / 2 * s, class: cls });
+  const txt = (x, y, str, cls, anchor) => mk(svg, "text", Object.assign({ x: PX(x), y: PY(y), class: cls }, anchor ? { "text-anchor": anchor } : {}), str);
+
+  rect(41, 80, 30, 40, "p-case");
+  rect(45.7, 80, 20.6, 40, "p-bore");
+  txt(56, 102, "Ø20 tube", "p-ts", "middle");
+  rect(0, 0, 112, 80, "p-case", 2);
+  rect(3, 3, 106, 74, "p-cavity");
+  [[6,6],[56,5.5],[106,6],[6,74],[56,74.5],[106,74]].forEach(([x, y]) => circ(x, y, 8, "p-boss"));
+
+  const part = (x, y, w, h, cls, name, sub) => {
+    rect(x, y, w, h, cls, 1);
+    txt(x + w / 2, y + h / 2 + (sub ? 1 : -1), name, "p-t");
+    if (sub) mk(svg, "text", { x: PX(x + w / 2), y: PY(y + h / 2 - 3.5), class: "p-t", style: "font-size:8px;font-weight:500" }, sub);
+  };
+
+  if (layer === "tray") {
+    rect(8, 8, 96, 64, "p-perf", 1);
+    part(18, 18, 52, 28, "c-black", "ESP32 DevKit", "USB-C to the left");
+    rect(15, 28.5, 4, 7, "c-metal");
+    part(72, 20, 26, 17, "c-blue", "TP4056");
+    part(22, 50, 37, 17, "c-blue", "MT3608");
+    part(76, 46, 20, 22, "c-blue", "Ra-02");
+    part(61, 50, 13, 18, "c-res", "R C", "");
+    circ(96, 60, 6.5, "p-sma");
+    txt(86, 49.5, "SMA in lid ↗", "p-t");
+    rect(-1.5, 33.9, 3, 12.2, "p-port");
+    txt(-3, 37, "vent", "p-tf", "end");
+  } else {
+    rect(21, 11, 70, 40, "p-plate", 1);
+    rect(26, 16, 60, 30, "p-window");
+    part(33.5, 21, 45, 20, "c-blue", "", "");
+    circ(43, 31, 16.5, "c-metal");
+    circ(69, 31, 16.5, "c-metal");
+    txt(56, 30, "HC-SR04", "p-t");
+    txt(56, 13, "sonar insert A, cans face down", "p-ts", "middle");
+    rect(18, 51, 77, 19.5, "p-holder", 2);
+    txt(56.5, 59, "18650 strip: 19.5 mm deep", "p-tf", "middle");
+    rect(110.5, 33.75, 3, 12.5, "p-port");
+    txt(115, 37, "PG7", "p-tf");
+    txt(115, 32, "BME280", "p-ts");
+  }
+  [[12,14],[100,14],[12,66],[100,66]].forEach(([x, y]) => circ(x, y, 4, "p-stand"));
+  txt(-3, 3, "front", "p-ts", "end");
+  txt(-3, 77, "back", "p-ts", "end");
+}
+plan("plan-tray", "tray");
+plan("plan-floor", "floor");
+</script>

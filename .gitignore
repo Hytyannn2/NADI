@@ -100,3 +100,7 @@ scratch_*.ps1
 # Internal planning/audit notes not for release
 ADMIN_PAGE_PLAN.md
 CODEBASE_AUDIT.md
+
+# Local-only: survey draft and graphify output
+UKM_VALIDATION_FORM.md
+graphify-out/
