@@ -330,7 +330,7 @@ td code, li code { font: 500 13px var(--mono); }
 
   <section class="card">
     <h2 style="margin-bottom:6px">On the breadboard</h2>
-    <p class="lede" style="margin:0 0 14px">Top rails carry +5 V and GND, bottom rails carry 3.3 V and GND. The ESP32 leaves one free hole per pin: row <b>a</b> for the top header, row <b>j</b> for the bottom one. The Ra-02 is turned 180° so its SPI pins face the ESP32's SPI pins.</p>
+    <p class="lede" style="margin:0 0 14px">Rev B, bench build: every part plugs into the breadboard. The HC-SR04 stands upright in <b>a34–a37</b>, the BME280 upright in <b>j34–j37</b>, and the 18650 holder's leads go into the TP4056 columns. Top rails carry +5 V and GND, bottom rails carry 3.3 V and GND, with a bridge jumper across the middle of every rail. The ESP32 leaves one free hole per pin: row <b>a</b> for the top header, row <b>j</b> for the bottom one. The Ra-02 is turned 180° so its SPI pins face the ESP32's SPI pins.</p>
     <div class="filters" role="group" aria-label="Show wires">
       <button type="button" id="f-all" data-f="all" aria-pressed="true">All wires</button>
       <button type="button" id="f-power" data-f="power" aria-pressed="false">Power</button>
@@ -342,7 +342,7 @@ td code, li code { font: 500 13px var(--mono); }
       <svg id="bb" viewBox="0 0 960 505" role="img" aria-label="Breadboard layout of the NADI river node"></svg>
     </div>
     <p class="info" id="bb-info">Hover or tap a wire to see what it connects.</p>
-    <p class="cap">If your rails have a gap in the red/blue line halfway along, they are split: bridge each rail across the gap with a short jumper.</p>
+    <p class="cap">The four short loops at columns 26–32 are rail bridges. Fit them even if your rails look continuous: a split or worn rail is what cut the sonar's power and ground on the first build. Use flat pre-cut jumpers under the HC-SR04's cans.</p>
   </section>
 
   <section class="card">
@@ -377,6 +377,7 @@ td code, li code { font: 500 13px var(--mono); }
     <h2 style="margin-bottom:6px">Bench test</h2>
     <p class="lede" style="margin:0 0 14px">Two boards, point-to-point LoRa. <b>Board A</b> is the river node (sonar, BME280, Ra-02, no Wi-Fi). <b>Board B</b> is the receiver (ESP32 + Ra-02 only); it uses Wi-Fi only to upload to the dashboard. Do the steps in order; each one assumes the one before passed.</p>
     <ol class="steps">
+      <li><h3>Rails, before anything goes in</h3><p>Empty breadboard, bridges fitted, multimeter on Ω (200 range). Put a jumper in each end of a rail (column 1 and column 63) and measure between them: 0–2 Ω passes, <code>1</code> or <code>OL</code> means that rail is broken, so use another rail or another breadboard. Do all four rails. Then +5V to GND and 3V3 to GND must both read open.</p></li>
       <li><h3>Power, before the ESP32 goes in</h3><p>Multimeter on DC volts. Cell at <code>B+</code>/<code>B−</code>: 3.0–4.2 V. <code>OUT+</code>/<code>OUT−</code>: same. Turn the MT3608 pot until <code>VOUT</code> reads 5.0 V. Then plug in the ESP32: the 5 V rail must stay above 4.8 V and the ESP32 <code>3V3</code> pin must read 3.2–3.4 V. A low reading tells you which stage is bad.</p></li>
       <li><h3>Self-test board A</h3><p>Flash <code>firmware/NADI_SelfTest</code>, open Serial Monitor at 115200, point the sonar at a wall. You get PASS/FAIL for POWER, SONAR, BME280 and LORA, and each FAIL names the wire or part to check.</p></li>
       <li><h3>Self-test board B</h3><p>Same sketch. Only POWER and LORA matter; SONAR and BME280 fail because board B has none.</p></li>
@@ -491,9 +492,7 @@ function drawBB(svgId, rx) {
   [["tp", "+5V", "--j5"], ["tn", "GND", "--js"], ["bn", "GND", "--js"], ["bp", "3V3", "--j3"]]
     .forEach(([r, s, v]) => mk(gB, "text", { x: bx - 5, y: Y(r) + 3, class: "rail-name", style: `fill:var(${v})` }, s));
 
-  const hc = i => ({ x: X(33 + i), y: 113 });
   const by2 = Y("bp") + 2.4 * P;
-  const bme = i => ({ x: X(14 + i), y: by2 + 8 });
   const yb = Y("bp") + 2.6 * P;
   if (rx) t(gP, X(1), Y("tp") - 1.9 * P, "Powered from USB-C (laptop or phone charger). No sensors, no battery.", "off-s");
   // ESP32 DevKit, 30-pin, USB-C to the left (as on your board)
@@ -542,42 +541,44 @@ function drawBB(svgId, rx) {
     mk(gP, "text", { x: X(c) + (c === 52 ? 6 : -6), y: Y(r) + 2, class: "silk", "text-anchor": c === 52 ? "start" : "end" }, n);
   });
 
-  // HC-SR04, off-board on a 4-wire lead
-  box(gP, X(25.6), 8, X(43.3), 118, "c-blue", 6);
-  [X(29.35), X(39.55)].forEach(cx => {
-    mk(gP, "circle", { cx, cy: 58, r: 40, class: "c-metal" });
-    mk(gP, "circle", { cx, cy: 58, r: 30, class: "c-mesh" });
+  // HC-SR04 plugged in upright: pins in a34–a37, cans face away from the board.
+  // Drawn folded back above the board so you can see its face.
+  box(gP, X(35.5) - 8.85 * P, 8, X(35.5) + 8.85 * P, 108, "c-blue", 6);
+  [X(35.5) - 5.1 * P, X(35.5) + 5.1 * P].forEach(cx => {
+    mk(gP, "circle", { cx, cy: 54, r: 38, class: "c-metal" });
+    mk(gP, "circle", { cx, cy: 54, r: 28, class: "c-mesh" });
   });
-  box(gP, X(34.45) - 11, 60, X(34.45) + 11, 70, "c-metal", 5);
-  t(gP, X(34.45), 32, "HC-SR04", "silk-l");
+  box(gP, X(35.5) - 11, 56, X(35.5) + 11, 66, "c-metal", 5);
+  t(gP, X(35.5), 28, "HC-SR04", "silk-l");
   ["VCC", "Trig", "Echo", "Gnd"].forEach((n, i) => {
-    mk(gP, "circle", { cx: hc(i).x, cy: hc(i).y, r: 3, class: "pinhd" });
-    t(gP, hc(i).x, 105, n, "silk");
+    mk(gP, "path", { d: `M${X(34 + i)} 108V${Y("a")}`, class: "lead" });
+    pin("a", 34 + i);
+    t(gP, X(34 + i), 100, n, "silk");
   });
-  t(gP, X(44.3), 52, "HC-SR04 sonar", "off-t");
-  t(gP, X(44.3), 68, "on a 4-wire lead, faces down", "off-s");
-  t(gP, X(44.3), 82, "through the box floor", "off-s");
+  t(gP, X(44.8), 40, "HC-SR04 sonar", "off-t");
+  t(gP, X(44.8), 56, "plugs in upright, pins in a34–a37,", "off-s");
+  t(gP, X(44.8), 70, "cans face away from the board", "off-s");
 
-  // BME280, off-board
-  box(gP, X(13.4), by2, X(17.6), by2 + 80, "c-purple", 4);
+  // BME280 plugged in upright: pins in j34–j37, drawn folded down below the board
+  box(gP, X(33.4), by2, X(37.6), by2 + 62, "c-purple", 4);
   ["VIN", "GND", "SCL", "SDA"].forEach((n, i) => {
-    mk(gP, "circle", { cx: bme(i).x, cy: bme(i).y, r: 3, class: "pinhd" });
-    t(gP, bme(i).x, by2 + 20, n, "silk");
+    mk(gP, "path", { d: `M${X(34 + i)} ${by2}V${Y("j")}`, class: "lead" });
+    pin("j", 34 + i);
+    t(gP, X(34 + i), by2 + 14, n, "silk");
   });
-  box(gP, X(15.5) - 6, by2 + 42, X(15.5) + 6, by2 + 54, "c-metal", 1);
-  t(gP, X(15.5), by2 + 70, "BME280", "silk-l");
-  t(gP, X(18.3), by2 + 30, "BME280", "off-t");
-  t(gP, X(18.3), by2 + 46, "in the radiation shield,", "off-s");
-  t(gP, X(18.3), by2 + 60, "cable through the PG7 gland", "off-s");
+  box(gP, X(35.5) - 6, by2 + 26, X(35.5) + 6, by2 + 38, "c-metal", 1);
+  t(gP, X(35.5), by2 + 54, "BME280", "silk-l");
+  [["BME280", "off-t", 26], ["plugs in upright,", "off-s", 42], ["pins in j34–j37", "off-s", 56]]
+    .forEach(([s, c, dy]) => mk(gP, "text", { x: X(32.8), y: by2 + dy, class: c, "text-anchor": "end" }, s));
 
-  // 18650 cell, off-board
-  box(gP, X(38.4), yb, X(51.6), yb + 26, "c-cell", 13);
-  box(gP, X(38.4) - 5, yb + 8, X(38.4) + 2, yb + 18, "c-metal", 2);
-  t(gP, X(45), yb + 16, "18650 · 3.7 V", "silk-l");
-  t(gP, X(40), yb + 16, "+", "silk-l");
-  t(gP, X(52.4), yb + 10, "18650 cell", "off-t");
-  t(gP, X(52.4), yb + 25, "− goes to B− only,", "off-s");
-  t(gP, X(52.4), yb + 39, "never the GND rail", "off-s");
+  // 18650 in a holder; its two leads plug into the TP4056 B− / B+ columns
+  box(gP, X(41.4), yb, X(54.6), yb + 26, "c-cell", 13);
+  box(gP, X(54.6) - 2, yb + 8, X(54.6) + 5, yb + 18, "c-metal", 2);
+  t(gP, X(48), yb + 16, "18650 · 3.7 V", "silk-l");
+  t(gP, X(53), yb + 16, "+", "silk-l");
+  t(gP, X(43), yb + 16, "−", "silk-l");
+  t(gP, X(41.4), yb + 44, "18650 holder: red lead → b41 (B+), black lead → i41 (B−).", "off-s");
+  t(gP, X(41.4), yb + 58, "Never put the cell's − on the GND rail.", "off-s");
 
   // C1 electrolytic, on the top rails beside ESP32 VIN
   const c1 = { x: X(1.4), y: Y("tp") - 2.7 * P };
@@ -588,12 +589,12 @@ function drawBB(svgId, rx) {
   t(gP, c1.x + 24, c1.y - 6, "C1", "off-t");
   t(gP, c1.x + 24, c1.y + 8, "electrolytic, stripe (grey) to GND", "off-s");
 
-  // C2 ceramic across the top rails, beside the sonar VCC
-  mk(gP, "path", { d: `M${X(31)} ${Y("tp")}V${Y("tn")}`, class: "lead" });
-  mk(gP, "ellipse", { cx: X(31), cy: (Y("tp") + Y("tn")) / 2, rx: 7, ry: 9, class: "c-cer" });
-  t(gR, X(31) - 13, Y("tn") + 1, "C2", "lbl");
+  // C2 ceramic straight across the sonar's own VCC and GND columns (c34–c37)
+  mk(gR, "path", { d: `M${X(34)} ${Y("c")}C${X(34)} ${Y("c") + 12} ${X(37)} ${Y("c") + 12} ${X(37)} ${Y("c")}`, class: "lead" });
+  mk(gR, "ellipse", { cx: X(35.5), cy: Y("c") + 9, rx: 9, ry: 6, class: "c-cer" });
+  t(gR, X(35.5), Y("c") + 25, "C2", "lbl");
 
-  // ECHO divider: R1 1k (d34–d38), R2 2k (c38 → GND rail at 40)
+  // ECHO divider: R1 1k (d36–d39), R2 2k (c39 → GND rail at 40)
   const res = (a, b, bands, name, lx, ly) => {
     const g = mk(gR, "g", {});
     mk(g, "path", { d: `M${a.x} ${a.y}L${b.x} ${b.y}`, class: "lead" });
@@ -604,8 +605,8 @@ function drawBB(svgId, rx) {
     bands.forEach((col, i) => mk(body, "rect", { x: -8 + i * 4.5, y: -4.5, width: 2.2, height: 9, fill: col }));
     t(gR, lx, ly, name, "lbl");
   };
-  res(H("d", 34), H("d", 38), ["#7a4a1e", "#1c1c1c", "#c62828", "#c9a227"], "R1 1kΩ", X(36), Y("e") + 16);
-  res(H("c", 38), H("tn", 40), ["#c62828", "#1c1c1c", "#c62828", "#c9a227"], "R2 2kΩ", X(42.6), Y("a") + 3);
+  res(H("d", 36), H("d", 39), ["#7a4a1e", "#1c1c1c", "#c62828", "#c9a227"], "R1 1kΩ", X(37.5), Y("e") + 16);
+  res(H("c", 39), H("tn", 40), ["#c62828", "#1c1c1c", "#c62828", "#c9a227"], "R2 2kΩ", X(42.6), Y("a") + 3);
   } // end node-only parts
 
   // jumper wires: [group, colour, from, to, label, shape]
@@ -618,26 +619,30 @@ function drawBB(svgId, rx) {
     ["power", "gnd", H("j", 49), H("j", 52), "TP4056 OUT− → MT3608 VIN−", 1],
     ["power", "v5", H("a", 62), H("tp", 62), "MT3608 VOUT+ → +5V rail"],
     ["power", "gnd", H("j", 62), H("bn", 62), "MT3608 VOUT− → GND rail"],
-    ["power", "v5", { x: X(39.5), y: yb }, H("b", 41), "18650 + → TP4056 B+",
-      `M${X(39.5)} ${yb}L${X(39.5)} ${Y("b")}L${X(41)} ${Y("b")}`],
-    ["power", "gnd", { x: X(41), y: yb }, H("j", 41), "18650 − → TP4056 B− (not the GND rail)"],
-    ["sonar", "v5", hc(0), H("tp", 33), "HC-SR04 VCC → +5V rail"],
-    ["sonar", "sonar", hc(1), H("a", 10), "HC-SR04 TRIG → D25 (GPIO25)", 128],
-    ["sonar", "sonar", hc(2), H("a", 34), "HC-SR04 ECHO → R1 (column 34)"],
-    ["sonar", "gnd", hc(3), H("tn", 41), "HC-SR04 GND → GND rail"],
-    ["sonar", "sonar", H("a", 38), H("a", 14), "Divider (column 38, 3.3 V) → D34 (GPIO34)", -1],
-    ["i2c", "v3", bme(0), H("bp", 14), "BME280 VIN → 3V3 rail"],
-    ["i2c", "gnd", bme(1), H("bn", 15), "BME280 GND → GND rail"],
-    ["i2c", "i2c", bme(2), H("j", 16), "BME280 SCL → D22 (GPIO22)"],
-    ["i2c", "i2c", bme(3), H("j", 13), "BME280 SDA → D21 (GPIO21)"],
+    ["power", "v5", { x: X(54.6) + 5, y: yb + 13 }, H("b", 41), "18650 holder red (+) → b41, TP4056 B+",
+      `M${X(54.6) + 5} ${yb + 13}H${X(55.6)}V${yb - 8}H${X(50.5)}V${Y("b")}H${X(41)}`],
+    ["power", "gnd", { x: X(41.4), y: yb + 13 }, H("i", 41), "18650 holder black (−) → i41, TP4056 B− (not the GND rail)",
+      `M${X(41.4)} ${yb + 13}H${X(40.4)}V${Y("i")}H${X(41)}`],
+    ["power", "v5", H("tp", 28), H("tp", 32), "Rail bridge +5V (28 → 32): joins the two halves if the rail is split", `M${X(28)} ${Y("tp")}C${X(28)} ${Y("tp") - 12} ${X(32)} ${Y("tp") - 12} ${X(32)} ${Y("tp")}`],
+    ["power", "gnd", H("tn", 27), H("tn", 31), "Rail bridge GND top (27 → 31)", `M${X(27)} ${Y("tn")}C${X(27)} ${Y("tn") - 20} ${X(31)} ${Y("tn") - 20} ${X(31)} ${Y("tn")}`],
+    ["power", "gnd", H("bn", 27), H("bn", 31), "Rail bridge GND bottom (27 → 31)", `M${X(27)} ${Y("bn")}C${X(27)} ${Y("bn") + 20} ${X(31)} ${Y("bn") + 20} ${X(31)} ${Y("bn")}`],
+    ["power", "v3", H("bp", 26), H("bp", 31), "Rail bridge 3V3 (26 → 31)", `M${X(26)} ${Y("bp")}C${X(26)} ${Y("bp") + 12} ${X(31)} ${Y("bp") + 12} ${X(31)} ${Y("bp")}`],
+    ["sonar", "v5", H("b", 34), H("tp", 33), "HC-SR04 VCC (b34) → +5V rail", `M${X(34)} ${Y("b")}C${X(33.4)} ${Y("a") - 4} ${X(33)} ${Y("tn") + 4} ${X(33)} ${Y("tp")}`],
+    ["sonar", "sonar", H("b", 35), H("a", 10), "HC-SR04 TRIG (b35) → D25 (GPIO25)", `M${X(35)} ${Y("b")}C${X(35)} ${Y("tp") - 30} ${X(10)} ${Y("tp") - 30} ${X(10)} ${Y("a")}`],
+    ["sonar", "gnd", H("b", 37), H("tn", 38), "HC-SR04 GND (b37) → GND rail", `M${X(37)} ${Y("b")}C${X(37.6)} ${Y("a") - 4} ${X(38)} ${Y("tn") + 4} ${X(38)} ${Y("tn")}`],
+    ["sonar", "sonar", H("b", 39), H("a", 14), "Divider (column 39, 3.3 V) → D34 (GPIO34)", `M${X(39)} ${Y("b")}C${X(39)} ${Y("tp") - 18} ${X(14)} ${Y("tp") - 18} ${X(14)} ${Y("a")}`],
+    ["i2c", "v3", H("i", 34), H("bp", 32), "BME280 VIN (i34) → 3V3 rail", `M${X(34)} ${Y("i")}C${X(32.6)} ${Y("i")} ${X(32)} ${Y("bp") - 14} ${X(32)} ${Y("bp")}`],
+    ["i2c", "gnd", H("i", 35), H("bn", 33), "BME280 GND (i35) → GND rail", `M${X(35)} ${Y("i")}C${X(33.6)} ${Y("i") + 4} ${X(33)} ${Y("bn") - 10} ${X(33)} ${Y("bn")}`],
+    ["i2c", "i2c", H("h", 36), H("j", 16), "BME280 SCL (h36) → D22 (GPIO22)", `M${X(36)} ${Y("h")}C${X(36)} ${Y("f") - 4} ${X(16)} ${Y("j") + 24} ${X(16)} ${Y("j")}`],
+    ["i2c", "i2c", H("g", 37), H("j", 13), "BME280 SDA (g37) → D21 (GPIO21)", `M${X(37)} ${Y("g")}C${X(37)} ${Y("f") - 10} ${X(13)} ${Y("j") + 30} ${X(13)} ${Y("j")}`],
     ["lora", "spi", H("j", 10), H("j", 28), "D5 (GPIO5) → Ra-02 NSS", 1],
     ["lora", "spi", H("j", 11), H("j", 25), "D18 (GPIO18) → Ra-02 SCK", 1],
     ["lora", "spi", H("j", 12), H("j", 26), "D19 (GPIO19) → Ra-02 MISO", 1],
     ["lora", "spi", H("j", 17), H("j", 27), "D23 (GPIO23) → Ra-02 MOSI", 1],
     ["lora", "spi", H("a", 9), H("a", 26), "D26 (GPIO26) → Ra-02 DIO0", -1],
     ["lora", "spi", H("a", 7), H("a", 27), "D14 (GPIO14) → Ra-02 RST", -1],
-    ["lora", "v3", H("b", 28), H("bp", 31), "Ra-02 3.3V → 3V3 rail (never 5 V)",
-      `M${X(28)} ${Y("b")}C${X(30.6)} ${Y("b")} ${X(30.6)} ${Y("bp")} ${X(31)} ${Y("bp")}`],
+    ["lora", "v3", H("b", 28), H("bp", 29), "Ra-02 3.3V → 3V3 rail (never 5 V)",
+      `M${X(28)} ${Y("b")}C${X(30.4)} ${Y("b")} ${X(30.4)} ${Y("bp")} ${X(29)} ${Y("bp")}`],
     ["lora", "gnd", H("a", 29), H("tn", 29), "Ra-02 GND → GND rail"],
   ];
   const pathFor = (a, b, s) => {

@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ms">
+<head>
+<meta charset="utf-8">
+<title>NADI Survey Poster</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;700;800&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<style>
+  @page { size: A4; margin: 0; }
+  :root { --navy:#0b2545; --navy2:#13315c; --water:#1b98e0; --foam:#8ecae6; --sun:#ffc857; --ink:#0b2545; }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { width: 794px; height: 1123px; background: var(--navy); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif; color: #fff; position: relative; overflow: hidden;
+         background: linear-gradient(180deg, var(--navy) 0%, var(--navy2) 70%); }
+  .wrap { position: relative; z-index: 2; padding: 56px 64px 0; text-align: center; }
+  .top { display: flex; justify-content: space-between; align-items: center; }
+  .pill { font-size: 15px; font-weight: 700; letter-spacing: .12em; padding: 8px 16px; border: 2px solid rgba(255,255,255,.35); border-radius: 99px; }
+  .brand { font-size: 30px; font-weight: 800; letter-spacing: .08em; }
+  .brand span { color: var(--water); }
+  h1 { font-size: 92px; line-height: .98; font-weight: 800; margin-top: 34px; letter-spacing: -.02em; }
+  h1 em { font-style: normal; color: var(--sun); }
+  .sub { font-size: 25px; font-weight: 500; margin-top: 16px; line-height: 1.35; color: #dbe7f3; }
+  .en { font-size: 17px; margin-top: 8px; color: #9fb6cf; }
+  .card { margin: 26px auto 0; width: 350px; background: #fff; color: var(--ink); border-radius: 28px; padding: 26px 26px 20px; box-shadow: 0 20px 50px rgba(0,0,0,.35); }
+  #qr { width: 300px; height: 300px; margin: 0 auto; }
+  #qr img, #qr canvas { width: 300px !important; height: 300px !important; }
+  .scan { font-size: 24px; font-weight: 800; margin-top: 14px; letter-spacing: .04em; }
+  .link { font-size: 15px; font-weight: 600; color: #47607d; margin-top: 4px; }
+  .chips { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 24px; }
+  .chip { font-size: 17px; font-weight: 700; padding: 9px 16px; border-radius: 99px; background: rgba(255,255,255,.12); }
+  .kelate { margin-top: 22px; font-size: 21px; font-weight: 700; color: var(--sun); }
+  .waves { position: absolute; left: 0; right: 0; bottom: 0; z-index: 1; }
+  .foot { position: absolute; left: 0; right: 0; bottom: 18px; z-index: 3; text-align: center; font-size: 14px; font-weight: 600; color: var(--navy); }
+  .foot b { font-weight: 800; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <div class="pill">KAJIAN PELAJAR UKM</div>
+      <div class="brand">NA<span>DI</span></div>
+    </div>
+
+    <h1>Pernah kena<br><em>banjir?</em></h1>
+    <p class="sub">Bantu kami bina sistem amaran banjir<br>untuk kampung anda.</p>
+    <p class="en">Ever been hit by a flood? Help us build a village flood warning system.</p>
+
+    <div class="card">
+      <div id="qr"></div>
+      <div class="scan">IMBAS · SCAN ME</div>
+      <div class="link">forms.gle/cTojZwdBqJ13WQD47</div>
+    </div>
+
+    <div class="chips">
+      <span class="chip">⏱ 5 minit</span>
+      <span class="chip">🔒 Tanpa nama</span>
+      <span class="chip">🎁 Cabutan bertuah</span>
+      <span class="chip">18+</span>
+    </div>
+    <p class="kelate">Ore Kelate? Ado soalan khas untuk demo! 😄</p>
+  </div>
+
+  <svg class="waves" viewBox="0 0 794 210" width="794" height="140" preserveAspectRatio="none" aria-hidden="true">
+    <path d="M0 70 C 130 20, 260 120, 397 70 S 660 20, 794 70 V210 H0Z" fill="#1b98e0" opacity=".55"/>
+    <path d="M0 110 C 150 60, 280 160, 420 110 S 680 60, 794 105 V210 H0Z" fill="#1b98e0"/>
+    <path d="M0 150 C 140 115, 300 190, 440 150 S 690 115, 794 145 V210 H0Z" fill="#8ecae6"/>
+  </svg>
+  <div class="foot"><b>NADI</b> ialah projek pelajar UKM · Tiada kaitan dengan Pusat NADI (MCMC)</div>
+
+  <script>
+    new QRCode(document.getElementById('qr'), {
+      text: 'https://forms.gle/cTojZwdBqJ13WQD47', width: 656, height: 656,
+      colorDark: '#0b2545', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.M
+    });
+  </script>
+</body>
+</html>
