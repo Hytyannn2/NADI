@@ -36,6 +36,24 @@ long pingUs() {
   return pulseIn(ECHO_PIN, HIGH, 35000);
 }
 
+// Why no echo: did ECHO ever go HIGH after a trigger, and for how long?
+String echoProbe() {
+  digitalWrite(TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG_PIN, LOW);
+  unsigned long t0 = micros();
+  while (digitalRead(ECHO_PIN) == LOW)
+    if (micros() - t0 > 100000)
+      return "ECHO never went HIGH: HC-SR04 has no 5 V or GND, TRIG (D25) not reaching it, or ECHO wire / R1 open.";
+  unsigned long t1 = micros();
+  while (digitalRead(ECHO_PIN) == HIGH)
+    if (micros() - t1 > 200000)
+      return "ECHO stuck HIGH > 200 ms: faulty sensor or ECHO shorted to a supply.";
+  unsigned long us = micros() - t1;
+  return "ECHO went HIGH for " + String(us) + " us" +
+         (us > 30000 ? ": sensor works but hears no target. Aim at a flat wall 30-200 cm away." : ".");
+}
+
 uint8_t loraReg(uint8_t reg) {
   SPI.beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));
   digitalWrite(LORA_NSS, LOW);
@@ -77,8 +95,7 @@ void testSonar() {
     delay(60);
   }
   if (n == 0) {
-    result("SONAR", false, "No echo in 10 pings. Check HC-SR04 VCC = 5 V, TRIG -> D25, "
-                           "ECHO -> R1 -> D34, GND, and that a target is within 4 m.");
+    result("SONAR", false, "No echo in 10 pings. " + echoProbe());
     return;
   }
   for (int i = 0; i < n - 1; i++) // sort
