@@ -104,3 +104,6 @@ CODEBASE_AUDIT.md
 # Local-only: survey draft and graphify output
 UKM_VALIDATION_FORM.md
 graphify-out/
+
+# Local-only: Obsidian knowledge vault (holds open security items; repo is public)
+vault/

@@ -36,7 +36,7 @@ import 'leaflet/dist/leaflet.css';
 import { createClient } from '@/src/lib/supabase/client';
 import { useWeather } from '@/src/hooks/useWeather';
 import { useLiveSensor } from '@/src/hooks/useLiveSensor';
-import { FLOOD_DANGER_M, FLOOD_WARNING_M } from '@/src/lib/flood';
+import { FLOOD_DANGER_M, FLOOD_WARNING_M, PROTOTYPE_NOTE, SENSOR_STATUS_TEXT } from '@/src/lib/flood';
 import { useLanguage } from '@/src/context/LanguageContext';
 import { ALL_KELANTAN_PPS_CENTERS, JAJAHAN_CENTER_COORDS, SUBDISTRICT_COORDS } from '@/src/data/kelantanPpsCenters';
 import { DEFAULT_SENSOR_NODE, DEFAULT_SENSOR_LOCATION } from '@/src/config/constants';
@@ -1266,8 +1266,8 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
                           <div className="my-1 p-2.5 rounded-xl bg-zinc-900/90 text-white font-sans border border-purple-500/40 flex flex-col gap-2 shadow-lg">
                             <div className="flex items-center justify-between text-[9px] text-zinc-400 font-bold">
                               <span className="flex items-center gap-1.5 text-purple-300">
-                                <span className="w-2 h-2 rounded-full bg-purple-500 animate-pulse" />
-                                ESP32 · WI-FI
+                                <span className="w-2 h-2 rounded-full bg-purple-500" />
+                                PROTOTAIP · LoRa 433 MHz
                               </span>
                               {liveSensorData.is_online ? (
                                 <span className="text-emerald-400 font-bold flex items-center gap-1">
@@ -1284,16 +1284,21 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
                             <div className="flex items-baseline justify-between">
                               <div className="flex items-baseline gap-1.5">
                                 <span className="text-xl font-black text-purple-300">
-                                  {liveSensorData.is_online ? `${liveSensorData.water_level.toFixed(2)}m` : '—'}
+                                  {liveSensorData.water_level !== null ? `${liveSensorData.water_level.toFixed(2)}m` : '—'}
                                 </span>
-                                {liveSensorData.is_online && (
+                                {liveSensorData.water_level !== null && (
                                   <span className="text-[10px] text-zinc-400">
                                     ({Math.round(liveSensorData.water_level * 100)} cm)
                                   </span>
                                 )}
                               </div>
-                              <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 uppercase tracking-wide">
-                                {liveSensorData.status}
+                              <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full border uppercase tracking-wide ${
+                                liveSensorData.status === 'safe' ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                                  : liveSensorData.status === 'warning' ? 'bg-orange-500/20 text-orange-300 border-orange-500/30'
+                                  : liveSensorData.status === 'danger' ? 'bg-red-500/20 text-red-300 border-red-500/40'
+                                  : 'bg-zinc-800 text-zinc-200 border-zinc-600'
+                              }`}>
+                                {SENSOR_STATUS_TEXT[liveSensorData.status] ?? SENSOR_STATUS_TEXT.offline}
                               </span>
                             </div>
 
@@ -1301,7 +1306,7 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
                             <div className="w-full bg-zinc-800 h-1.5 rounded-full overflow-hidden border border-zinc-700">
                               <div
                                 className="bg-emerald-500 h-full rounded-full transition-all duration-500"
-                                style={{ width: `${liveSensorData.is_online ? Math.min(100, Math.max(10, (liveSensorData.water_level / FLOOD_DANGER_M) * 100)) : 0}%` }}
+                                style={{ width: `${liveSensorData.water_level !== null ? Math.min(100, Math.max(10, (liveSensorData.water_level / FLOOD_DANGER_M) * 100)) : 0}%` }}
                               />
                             </div>
                             <div className="flex justify-between text-[8px] text-zinc-400 font-medium">
@@ -1309,6 +1314,7 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
                               <span className="text-amber-400">Amaran {FLOOD_WARNING_M.toFixed(1)}m</span>
                               <span className="text-red-400 font-bold">Bahaya {FLOOD_DANGER_M.toFixed(1)}m</span>
                             </div>
+                            <p className="text-[10px] text-zinc-300">{PROTOTYPE_NOTE}</p>
 
                             {/* RF & Coverage Info */}
                             <div className="pt-2 border-t border-zinc-800/80 grid grid-cols-2 gap-1.5 text-[9px]">
@@ -1319,8 +1325,8 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
                               </div>
                               <div className="bg-zinc-800/70 p-1.5 rounded-lg border border-purple-500/20">
                                 <span className="text-zinc-400 block text-[8px] font-semibold">TELEMETRI RF</span>
-                                <span className="font-bold text-zinc-200">RSSI: -68 dBm</span>
-                                <span className="text-[8px] text-emerald-400 block">Bateri: 100% 🔋</span>
+                                <span className="font-bold text-zinc-200">RSSI: {liveSensorData.rssi_dbm ?? '—'} dBm</span>
+                                <span className="text-[8px] text-zinc-300 block">Bateri: {liveSensorData.battery_pct ?? '—'}%</span>
                               </div>
                             </div>
                           </div>

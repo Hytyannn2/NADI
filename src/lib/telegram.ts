@@ -10,7 +10,7 @@
  * 4. Add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to .env.local.
  */
 
-import { hoursToDanger } from './flood';
+import { hoursToDanger, PROTOTYPE_NOTE } from './flood';
 
 const TELEGRAM_API = 'https://api.telegram.org/bot';
 
@@ -44,12 +44,13 @@ export async function sendTelegramAlert(data: TelegramAlertData): Promise<boolea
 
     const eta = hoursToDanger(data.waterLevelM, data.riseRate ?? 0);
     const timeEstimate = eta !== null
-        ? ` Anggaran ${Math.max(1, Math.round(eta))} jam ke paras bahaya`
+        ? ` Anggaran ${Math.max(1, Math.round(eta))} jam ke paras bahaya demo`
         : null;
 
     // Formats alert message in Malay for local community readability
     const lines: string[] = [
-        `${icon} ${statusLabel} — JAGA KELANTAN`,
+        `${icon} [PROTOTAIP NADI] ${statusLabel}`,
+        PROTOTYPE_NOTE,
         ``,
         ` ${data.sensorName}`,
         ` ${data.location}`,
@@ -74,11 +75,9 @@ export async function sendTelegramAlert(data: TelegramAlertData): Promise<boolea
 
     lines.push(``);
 
-    if (isDanger) {
-        lines.push(` SILA BERSEDIA UNTUK BERPINDAH.`);
-    } else if (timeEstimate) {
-        lines.push(timeEstimate);
-    }
+    if (timeEstimate) lines.push(timeEstimate);
+    // Only the authorities may tell people to evacuate, so point to them instead
+    lines.push(` Ikut arahan JPS, APM atau polis. Bahaya nyawa: telefon 999.`);
 
     lines.push(``, ` ${new Date().toLocaleString('ms-MY', { timeZone: 'Asia/Kuala_Lumpur' })}`);
 

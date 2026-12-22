@@ -5,6 +5,7 @@
  * resolves Malaysian location names via Nominatim, and calculates Flood Risk Index (FRI).
  */
 import { NextResponse } from 'next/server';
+import { rainRateNowMmHr } from '@/src/lib/flood';
 
 // Centroid coordinates for Malaysian districts and cities (used for offline reverse geocoding fallback)
 const MALAYSIA_LOCATIONS: { name: string; state: string; lat: number; lng: number }[] = [
@@ -217,17 +218,20 @@ export async function GET(request: Request) {
         const weatherData = await weatherRes.value.json();
         const aqiData = (aqiRes.status === 'fulfilled' && aqiRes.value.ok) ? await aqiRes.value.json() : {};
 
-        const currentW = weatherData.current || {};
+        const currentW = weatherData.current;
         const currentA = aqiData.current || {};
-        const minutely15 = weatherData.minutely_15?.precipitation || [];
-        const recent15MinRain = minutely15.length > 0 ? (minutely15[minutely15.length - 1] * 4) : 0;
+        // A missing value must fail the request, not turn into a normal-looking 30°C and "Low" risk
+        const required = ['temperature_2m', 'apparent_temperature', 'relative_humidity_2m', 'precipitation', 'weather_code', 'wind_speed_10m', 'surface_pressure'];
+        if (required.some((key) => typeof currentW?.[key] !== 'number')) {
+            throw new Error('Open-Meteo answer has missing values');
+        }
 
-        const weatherCode = currentW.weather_code || 0;
+        const weatherCode = currentW.weather_code;
         const actualRain = Math.max(
-            currentW.precipitation || 0,
+            currentW.precipitation,
             currentW.rain || 0,
             currentW.showers || 0,
-            recent15MinRain
+            rainRateNowMmHr(weatherData.minutely_15?.time, weatherData.minutely_15?.precipitation, currentW.time)
         );
 
         // Check if WMO code represents active precipitation (drizzle, rain, showers, thunderstorms)
@@ -254,8 +258,8 @@ export async function GET(request: Request) {
             condition = 'Cerah';
         }
 
-        const humidity = currentW.relative_humidity_2m || 70;
-        const pressure = currentW.surface_pressure || currentW.pressure_msl || 1013;
+        const humidity = currentW.relative_humidity_2m;
+        const pressure = currentW.surface_pressure;
 
         // Calculates Flood Risk Index (FRI) strictly from actual rainfall, humidity, and barometric pressure drop
         const pressureDrop = Math.max(0, 1013 - pressure);
@@ -270,8 +274,9 @@ export async function GET(request: Request) {
 
         // Calculates Malaysia DOE (Jabatan Alam Sekitar) Air Pollutant Index (API / IPU)
         // using official APIMS linear interpolation breakpoints for PM2.5 and PM10
-        const pm25Val = currentA.pm2_5 ?? 10;
-        const pm10Val = currentA.pm10 ?? 20;
+        const hasAirData = typeof currentA.pm2_5 === 'number' && typeof currentA.pm10 === 'number';
+        const pm25Val: number = currentA.pm2_5 ?? 0;
+        const pm10Val: number = currentA.pm10 ?? 0;
 
         let ipuPm25 = 0;
         if (pm25Val <= 12.0) {
@@ -313,18 +318,18 @@ export async function GET(request: Request) {
             state: resolvedStateName,
             coordinates: { lat: numLat, lng: numLng },
             weather: {
-                temp: Math.round(currentW.temperature_2m || 30),
-                feelsLike: Math.round(currentW.apparent_temperature || 32),
-                humidity: currentW.relative_humidity_2m || 70,
-                windSpeed: Math.round(currentW.wind_speed_10m || 0),
+                temp: Math.round(currentW.temperature_2m),
+                feelsLike: Math.round(currentW.apparent_temperature),
+                humidity,
+                windSpeed: Math.round(currentW.wind_speed_10m),
                 rainMm: Number(rainMm.toFixed(1)),
                 condition,
                 floodRisk,
                 friScore: Number(fri.toFixed(1)),
                 weatherCode,
-                aqi: malaysiaApi,
-                pm25: Number(pm25Val.toFixed(1)),
-                pm10: Number(pm10Val.toFixed(1)),
+                aqi: hasAirData ? malaysiaApi : null,
+                pm25: hasAirData ? Number(pm25Val.toFixed(1)) : null,
+                pm10: hasAirData ? Number(pm10Val.toFixed(1)) : null,
             },
         }, {
             headers: {

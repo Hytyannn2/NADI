@@ -161,8 +161,8 @@ export default function DashboardView() {
                                         BME280 On-Site
                                     </span>
                                 ) : (
-                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/30">
-                                        API Satelit (Fallback)
+                                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${weather ? 'bg-blue-500/15 text-blue-300 border-blue-500/30' : 'bg-zinc-800 text-zinc-200 border-zinc-600'}`}>
+                                        {weather ? 'API Satelit (Fallback)' : 'TIADA DATA CUACA'}
                                     </span>
                                 )}
                                 {weather?.condition && (
@@ -183,10 +183,12 @@ export default function DashboardView() {
                                         {effectiveTemp}°C
                                     </div>
                                     <div className="text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                                        {weather ? `Rasa seperti ${Math.round(weather.feelsLike)}°C` : ''}
-                                        <span className="text-[9px] opacity-75 ml-1.5 font-normal">
-                                            · {isBmeOnline ? 'Sensor IoT Langsung' : 'Model Satelit Open-Meteo'}
-                                        </span>
+                                        {weather ? `Rasa seperti ${Math.round(weather.feelsLike)}°C` : 'Cuaca belum dapat dimuatkan. Ini tidak bermaksud selamat.'}
+                                        {(weather || isBmeOnline) && (
+                                            <span className="text-[9px] opacity-75 ml-1.5 font-normal">
+                                                · {isBmeOnline ? 'Sensor IoT Langsung' : 'Model Satelit Open-Meteo'}
+                                            </span>
+                                        )}
                                     </div>
                                 </div>
                             </div>
@@ -280,7 +282,7 @@ export default function DashboardView() {
                                 <ChevronRight className="w-4 h-4 text-zinc-500 group-hover:text-white transition-colors" />
                             </h4>
                             <p className="text-[11px] text-zinc-400 mt-1 leading-snug">
-                                Mohon bantuan kecemasan, salurkan sumbangan asas, atau sertai misi sukarelawan krisis.
+                                Mohon bantuan jiran, salurkan sumbangan asas, atau sertai misi sukarelawan krisis.
                             </p>
                         </div>
                     </button>
@@ -320,7 +322,7 @@ export default function DashboardView() {
                                 <ChevronRight className="w-4 h-4 text-zinc-500 group-hover:text-white transition-colors" />
                             </h4>
                             <p className="text-[11px] text-zinc-400 mt-1 leading-snug">
-                                Pantau paras sungai secara langsung, lokasi PPS dibuka, dan laluan selamat banjir.
+                                Lihat sensor sungai prototaip, cuaca, dan senarai pusat pemindahan (PPS).
                             </p>
                         </div>
                     </button>
