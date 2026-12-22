@@ -39,9 +39,6 @@
   },
   "overrides": {
     "postcss": "^8.5.18",
-    "protobufjs": "^7.6.1",
-    "ws": "^8.20.1",
-    "shell-quote": "^1.9.0",
     "js-yaml": "^4.3.2",
     "nanoid": "^3.3.18",
     "sharp": "^0.35.4"

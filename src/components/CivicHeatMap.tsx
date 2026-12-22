@@ -51,7 +51,7 @@ const Circle = dynamic(() => import('react-leaflet').then((m) => m.Circle), { ss
 const Marker = dynamic(() => import('react-leaflet').then((m) => m.Marker), { ssr: false });
 const Popup = dynamic(() => import('react-leaflet').then((m) => m.Popup), { ssr: false });
 
-export type HeatType = 'pothole' | 'flood' | 'volunteer' | 'pps' | 'sensor' | 'vendor';
+export type HeatType = 'pothole' | 'flood' | 'pps' | 'sensor' | 'vendor';
 
 interface HeatPoint {
   id?: string;
@@ -89,7 +89,6 @@ const TYPE_CONFIG: Record<
 > = {
   pothole: { color: '#EF4444', labelMs: 'Jalan Berlubang', labelEn: 'Potholes', icon: Construction },
   flood: { color: '#3B82F6', labelMs: 'Zon Banjir', labelEn: 'Flood Zones', icon: Droplets },
-  volunteer: { color: '#F59E0B', labelMs: 'Misi Sukarelawan', labelEn: 'Volunteer Jobs', icon: AlertTriangle },
   pps: { color: '#10B981', labelMs: 'Pusat Pemindahan (PPS)', labelEn: 'PPS Shelters', icon: Home },
   sensor: { color: '#8B5CF6', labelMs: 'Pengesan Sungai', labelEn: 'River Sensors', icon: Radio },
   vendor: { color: '#EC4899', labelMs: 'Perniagaan Komuniti', labelEn: 'Local Businesses', icon: Store },
@@ -359,7 +358,6 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
   const [filters, setFilters] = useState<Record<HeatType, boolean>>({
     pothole: true,
     flood: true,
-    volunteer: true,
     pps: true,
     sensor: true,
     vendor: true,
@@ -445,7 +443,6 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
       setFilters({
         pothole: false,
         flood: false,
-        volunteer: false,
         pps: false,
         sensor: false,
         vendor: false,
@@ -459,7 +456,6 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
           return {
             pothole: true,
             flood: true,
-            volunteer: true,
             pps: true,
             sensor: true,
             vendor: true,
@@ -475,7 +471,6 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
     setFilters({
       pothole: true,
       flood: true,
-      volunteer: true,
       pps: true,
       sensor: true,
       vendor: true,
@@ -901,7 +896,7 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
               {isMs ? 'Peta Aduan' : 'Heat Map'}
             </h3>
             <p className="hidden sm:block text-[11px] text-zinc-400 mt-0.5">
-              {isMs ? 'Kerosakan Jalan, Banjir, Sukarelawan & PPS' : 'Potholes, Flood Risk, Volunteers & PPS'}
+              {isMs ? 'Kerosakan Jalan, Banjir & PPS' : 'Potholes, Flood Risk & PPS'}
             </p>
           </div>
         </div>

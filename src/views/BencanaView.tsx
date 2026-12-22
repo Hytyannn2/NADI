@@ -51,18 +51,6 @@ export interface FloodZone {
     population: number;
 }
 
-export interface EvacCenter {
-    name: string;
-    district: string;
-    capacity: number;
-    type: string;
-    lat?: number;
-    lng?: number;
-    distanceKm?: number | null;
-    isExact?: boolean;
-    snappedTo?: string;
-}
-
 export default function BencanaView() {
     const { t } = useLanguage();
     const [activeTab, setActiveTab] = useState<'map' | 'sensors' | 'zones'>('map');

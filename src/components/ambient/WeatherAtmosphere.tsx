@@ -2,7 +2,7 @@
  * Ambient Weather Atmosphere Component
  * 
  * Renders an ambient backdrop with dynamic canvas animations that match every
- * live or simulated weather state:
+ * live weather state:
  *  - ⚡ Thunderstorm: Electric lightning flashes, heavy wind-slanted rain & splash ripples
  *  - 🌧️ Heavy / Moderate Rain: Dense falling rain streaks with splash droplets
  *  - 🌦️ Drizzle: Delicate misty rain

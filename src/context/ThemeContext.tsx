@@ -13,7 +13,6 @@ export type ThemeId = 'light' | 'dark' | 'system';
 export type FontSize = 'S' | 'M' | 'L';
 export type ColorblindMode = 'none' | 'protanopia' | 'deuteranopia' | 'tritanopia';
 export type ClockFormat = '12h' | '24h';
-export type AutoRefreshRate = '30s' | '1m' | '5m' | 'off';
 export type SensorSamplingRate = '30s' | '1m' | '2m' | '5m' | '10m' | '30m' | '1h';
 export type LocationPrecision = 'high' | 'fuzzy';
 export type NotifRadius = '5km' | '10km' | '25km';
@@ -56,7 +55,6 @@ interface ThemeContextType {
   clockFormat: ClockFormat;
   soundEnabled: boolean;
   compactView: boolean;
-  autoRefresh: AutoRefreshRate;
 
   // Sensor & IoT
   sensorSamplingRate: SensorSamplingRate;
@@ -85,7 +83,6 @@ interface ThemeContextType {
   setClockFormat: (format: ClockFormat) => void;
   setSoundEnabled: (val: boolean) => void;
   setCompactView: (val: boolean) => void;
-  setAutoRefresh: (rate: AutoRefreshRate) => void;
 
   setSensorSamplingRate: (rate: SensorSamplingRate) => void;
   setEmergencySiren: (val: boolean) => void;
@@ -103,7 +100,6 @@ interface ThemeContextType {
   formatTime: (dateInput?: Date | string | number) => string;
   applyLocationPrecision: (lat: number, lng: number) => { lat: number; lng: number };
   getSamplingIntervalMs: () => number;
-  getAutoRefreshIntervalMs: () => number | null;
   isNotificationAllowed: (category: 'aduan' | 'bantuan' | 'komuniti' | 'disaster', distanceKm?: number) => boolean;
   playAlertSound: (type?: 'beep' | 'siren' | 'success' | 'radar' | 'error') => void;
 }
@@ -112,7 +108,7 @@ const defaults: ThemeContextType = {
   theme: THEMES.dark, themeId: 'dark', resolvedTheme: 'dark',
   fontSize: 'M', highContrast: false, colorblindMode: 'none',
   reduceMotion: false, dyslexiaFont: false, clockFormat: '12h',
-  soundEnabled: true, compactView: false, autoRefresh: '1m',
+  soundEnabled: true, compactView: false,
   sensorSamplingRate: '5m',
   emergencySiren: true, notifAduan: true, notifBantuan: true, notifBantuanRadius: '10km',
   notifKomuniti: true, quietHoursEnabled: false, quietHoursStart: '23:00', quietHoursEnd: '07:00',
@@ -120,7 +116,7 @@ const defaults: ThemeContextType = {
   setThemeId: () => {}, setFontSize: () => {}, setHighContrast: () => {},
   setColorblindMode: () => {}, setReduceMotion: () => {}, setDyslexiaFont: () => {},
   setClockFormat: () => {}, setSoundEnabled: () => {}, setCompactView: () => {},
-  setAutoRefresh: () => {}, setSensorSamplingRate: () => {},
+  setSensorSamplingRate: () => {},
   setEmergencySiren: () => {}, setNotifAduan: () => {}, setNotifBantuan: () => {},
   setNotifBantuanRadius: () => {}, setNotifKomuniti: () => {},
   setQuietHoursEnabled: () => {}, setQuietHoursStart: () => {}, setQuietHoursEnd: () => {},
@@ -128,7 +124,6 @@ const defaults: ThemeContextType = {
   formatTime: () => '',
   applyLocationPrecision: (lat, lng) => ({ lat, lng }),
   getSamplingIntervalMs: () => 300000,
-  getAutoRefreshIntervalMs: () => 60000,
   isNotificationAllowed: () => true,
   playAlertSound: () => {},
 };
@@ -155,7 +150,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [clockFormat, setClockFormatState] = useState<ClockFormat>('12h');
   const [soundEnabled, setSoundEnabledState] = useState(true);
   const [compactView, setCompactViewState] = useState(false);
-  const [autoRefresh, setAutoRefreshState] = useState<AutoRefreshRate>('1m');
 
   // New state — IoT
   const [sensorSamplingRate, setSensorSamplingRateState] = useState<SensorSamplingRate>('5m');
@@ -194,8 +188,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     if (se !== null) setSoundEnabledState(se === 'true');
     const cv = lsGet('compactview');
     if (cv !== null) setCompactViewState(cv === 'true');
-    const ar = lsGet('autorefresh');
-    if (ar) setAutoRefreshState(ar as AutoRefreshRate);
 
     const ssr = lsGet('sensorsampling');
     if (ssr) setSensorSamplingRateState(ssr as SensorSamplingRate);
@@ -283,7 +275,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const setClockFormat = (format: ClockFormat) => { setClockFormatState(format); lsSet('clockformat', format); };
   const setSoundEnabled = (val: boolean) => { setSoundEnabledState(val); lsSet('soundenabled', val.toString()); };
   const setCompactView = (val: boolean) => { setCompactViewState(val); lsSet('compactview', val.toString()); };
-  const setAutoRefresh = (rate: AutoRefreshRate) => { setAutoRefreshState(rate); lsSet('autorefresh', rate); };
 
   const setSensorSamplingRate = (rate: SensorSamplingRate) => { setSensorSamplingRateState(rate); lsSet('sensorsampling', rate); };
   const setEmergencySiren = (val: boolean) => { setEmergencySirenState(val); lsSet('emergencysiren', val.toString()); };
@@ -339,17 +330,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       default: return 300000;
     }
   }, [sensorSamplingRate]);
-
-  // Returns dashboard refresh interval in milliseconds (or null if disabled)
-  const getAutoRefreshIntervalMs = useCallback((): number | null => {
-    switch (autoRefresh) {
-      case '30s': return 30000;
-      case '1m': return 60000;
-      case '5m': return 300000;
-      case 'off': return null;
-      default: return 60000;
-    }
-  }, [autoRefresh]);
 
   // Checks whether a notification should trigger based on user filters and quiet hours
   const isNotificationAllowed = useCallback((category: 'aduan' | 'bantuan' | 'komuniti' | 'disaster', distanceKm?: number): boolean => {
@@ -485,18 +465,18 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     <ThemeContext.Provider value={{ 
       theme: THEMES[themeId], themeId, resolvedTheme, fontSize, 
       highContrast, colorblindMode, reduceMotion, dyslexiaFont,
-      clockFormat, soundEnabled, compactView, autoRefresh,
+      clockFormat, soundEnabled, compactView,
       sensorSamplingRate,
       emergencySiren, notifAduan, notifBantuan, notifBantuanRadius,
       notifKomuniti, quietHoursEnabled, quietHoursStart, quietHoursEnd,
       locationPrecision, largeTouchTargets,
       setThemeId, setFontSize, setHighContrast, setColorblindMode, setReduceMotion, setDyslexiaFont,
-      setClockFormat, setSoundEnabled, setCompactView, setAutoRefresh,
+      setClockFormat, setSoundEnabled, setCompactView,
       setSensorSamplingRate,
       setEmergencySiren, setNotifAduan, setNotifBantuan, setNotifBantuanRadius,
       setNotifKomuniti, setQuietHoursEnabled, setQuietHoursStart, setQuietHoursEnd,
       setLocationPrecision, setLargeTouchTargets,
-      formatTime, applyLocationPrecision, getSamplingIntervalMs, getAutoRefreshIntervalMs,
+      formatTime, applyLocationPrecision, getSamplingIntervalMs,
       isNotificationAllowed, playAlertSound
     }}>
       <MotionConfig reducedMotion={reduceMotion ? "always" : "user"}>
