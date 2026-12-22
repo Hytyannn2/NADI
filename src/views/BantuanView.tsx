@@ -7,7 +7,7 @@
 'use client';
 import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { MapPin, Loader2, Plus, X, Search, Clock, Users, Package, ChevronDown, CheckCircle, AlertTriangle, HandHeart, Briefcase, Trash2, ExternalLink, Globe, Calendar, UserCheck, MessageCircle, Filter, Landmark, Building, Utensils, Baby, Pill, Shirt, Truck, Sparkles, Check } from 'lucide-react';
+import { MapPin, Loader2, Phone, Plus, X, Search, Clock, Users, Package, ChevronDown, CheckCircle, AlertTriangle, HandHeart, Briefcase, Trash2, ExternalLink, Globe, Calendar, UserCheck, MessageCircle, Filter, Landmark, Building, Utensils, Baby, Pill, Shirt, Truck, Sparkles, Check } from 'lucide-react';
 
 const COMMUNITY_CATEGORIES = [
     {
@@ -339,20 +339,22 @@ export default function BantuanView() {
 
     const handleSubmitJob = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!jobForm.name || !jobForm.req) return;
+        // The name field shows the account name until it is edited, so send what the person sees
+        const name = jobForm.name || user?.user_metadata?.full_name;
+        if (!name || !jobForm.req) return;
         setIsSubmittingJob(true);
         try {
             const res = await fetch('/api/bencana/jobs', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'submit', ...jobForm }),
+                body: JSON.stringify({ action: 'submit', ...jobForm, name }),
             });
             const data = await res.json();
             if (data.success) {
                 mutateLocalJobs();
                 setShowJobForm(false);
                 setJobForm({ name: '', req: '', dist: '', area: '', phone: '', priority: 'Medium', tools: '', pax: '' });
-                showToast('Permohonan Dihantar', 'Permohonan SOS anda telah berjaya disimpan.');
+                showToast('Permohonan Disimpan', 'Jiran boleh melihatnya di senarai. Bahaya nyawa: telefon 999.');
             } else {
                 showToast('Ralat', data.error || 'Gagal menghantar permohonan.');
             }
@@ -498,6 +500,19 @@ export default function BantuanView() {
                                 <h3 className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>{t('bencana.request_volunteers')}</h3>
                                 <button onClick={() => setShowJobForm(false)} className="p-2" style={{ color: 'var(--text-muted)' }}><X className="w-5 h-5" /></button>
                             </div>
+                            {/* Nobody monitors this form, so danger to life must go to 999 first */}
+                            <div className="mb-5 p-4 rounded-2xl border-2 border-red-500 bg-red-950/60">
+                                <p className="text-base font-bold text-white">Nyawa dalam bahaya?</p>
+                                <a
+                                    href="tel:999"
+                                    className="mt-3 w-full min-h-12 rounded-xl bg-red-700 text-white text-lg font-bold flex items-center justify-center gap-2"
+                                >
+                                    <Phone className="w-5 h-5" /> Telefon 999
+                                </a>
+                                <p className="text-sm text-white mt-3">
+                                    Borang di bawah untuk bantuan jiran sahaja, contohnya cuci lumpur atau angkat barang. Tiada pasukan menyelamat yang memantau borang ini.
+                                </p>
+                            </div>
                             <form onSubmit={handleSubmitJob} className="space-y-4">
                                 {[
                                     { key: 'name', placeholder: 'e.g. Keluarga Ibrahim', label: t('bencana.household'), required: true, defaultValue: user?.user_metadata?.full_name || '' },
@@ -533,7 +548,6 @@ export default function BantuanView() {
                                         <option value="Low">Low (Non-urgent cleanup)</option>
                                         <option value="Medium">Medium (Needs help soon)</option>
                                         <option value="High">High (Urgent assistance required)</option>
-                                        <option value="Critical">Critical (Immediate danger/rescue)</option>
                                     </select>
                                 </div>
 
@@ -1023,7 +1037,7 @@ export default function BantuanView() {
                             {/* --- SECTION 1: URGENT LOCAL SOS --- */}
                             <div className="mb-8">
                                 <div className="flex items-center justify-between mb-4">
-                                    <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>Bantuan Komuniti (SOS)</p>
+                                    <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>Bantuan Jiran</p>
                                     <button
                                         onClick={() => setShowJobForm(true)}
                                         className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-[9px] font-bold uppercase tracking-widest active:scale-95 transition-all"

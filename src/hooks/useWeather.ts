@@ -16,22 +16,11 @@ export interface WeatherData {
     floodRisk: string;
     weatherCode?: number;
     condition?: string;
-    aqi: number;
-    pm25: number;
-    pm10: number;
+    /** Air quality is null when its own source failed */
+    aqi: number | null;
+    pm25: number | null;
+    pm10: number | null;
 }
-
-const DEFAULT_WEATHER: WeatherData = {
-    temp: 30,
-    feelsLike: 32,
-    humidity: 75,
-    windSpeed: 10,
-    rainMm: 0,
-    floodRisk: 'Low',
-    aqi: 50,
-    pm25: 10,
-    pm10: 20,
-};
 
 // ── Weather Simulation Presets for Testing ───────────────────────────
 type SimulatedWeather = 'auto' | 'thunderstorm' | 'heavy_rain' | 'drizzle' | 'sunny' | 'cloudy' | 'night' | 'heat' | 'flood';
@@ -201,7 +190,7 @@ const SIMULATED_WEATHER_PRESETS: Record<Exclude<SimulatedWeather, 'auto'>, Weath
 };
 
 // ── Shared Singleton Store ─────────────────────────────────────────
-let globalWeather: WeatherData = DEFAULT_WEATHER;
+let globalWeather: WeatherData | null = null; // null = no data, shown as such
 let globalLocationLabel: string = 'Lokasi Semasa';
 let globalUserLat: number | null = null;
 let globalUserLng: number | null = null;
@@ -220,7 +209,7 @@ function notifyListeners() {
 }
 
 function updateGlobalWeather(data: Partial<{
-    weather: WeatherData;
+    weather: WeatherData | null;
     locationLabel: string;
     userLat: number | null;
     userLng: number | null;
@@ -266,17 +255,17 @@ async function fetchWeatherAndGeocodeGlobal(lat: number, lng: number, manualLabe
         }
 
         updateGlobalWeather({
-            weather: d.weather || globalWeather,
+            weather: d.weather ?? null, // failed: show "no data", never the last or a made-up weather
             locationLabel: newLabel,
             isWeatherLoading: false
         });
     } catch {
-        updateGlobalWeather({ isWeatherLoading: false });
+        updateGlobalWeather({ weather: null, isWeatherLoading: false });
     }
 }
 
 export function useWeather() {
-    const [weather, setWeather] = useState<WeatherData>(globalWeather);
+    const [weather, setWeather] = useState<WeatherData | null>(globalWeather);
     const [isWeatherLoading, setIsWeatherLoading] = useState<boolean>(globalIsWeatherLoading);
     const [locationLabel, setLocationLabel] = useState<string>(globalLocationLabel);
     const [userLat, setUserLat] = useState<number | null>(globalUserLat);
@@ -327,7 +316,7 @@ export function useWeather() {
             updateGlobalWeather({
                 simulatedWeather: presetId,
                 weather: preset.weather,
-                locationLabel: preset.locationLabel,
+                locationLabel: `SIMULASI · ${preset.locationLabel}`,
                 isWeatherLoading: false,
             });
             if (typeof window !== 'undefined') {
@@ -377,7 +366,7 @@ export function useWeather() {
                 updateGlobalWeather({
                     simulatedWeather: simParam,
                     weather: preset.weather,
-                    locationLabel: preset.locationLabel,
+                    locationLabel: `SIMULASI · ${preset.locationLabel}`,
                 });
                 return;
             }

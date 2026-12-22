@@ -8,12 +8,13 @@
 import { useEffect, useState } from 'react';
 import { createClient } from '@/src/lib/supabase/client';
 import { DEFAULT_SENSOR_NODE } from '@/src/config/constants';
-import { SENSOR_STALE_MS } from '@/src/lib/flood';
+import { floodStatus, isReadingStale } from '@/src/lib/flood';
 
 export interface SensorData {
     id: string | null;
     status: 'safe' | 'warning' | 'danger' | 'offline' | 'sensor_fault' | string;
-    water_level: number;
+    /** Metres. Null whenever there is no current reading: an old level must not look live. */
+    water_level: number | null;
     battery_pct: number | null;
     rssi_dbm: number | null;
     temperature_c: number | null;
@@ -40,20 +41,29 @@ interface SensorRow {
     is_online?: boolean | null;
 }
 
-export const INITIAL_SENSOR_DATA: SensorData = {
-    id: null, status: 'safe', water_level: 0, battery_pct: null, rssi_dbm: null,
+/** What every screen gets until a current reading arrives. No reading never means safe. */
+const NO_READING: SensorData = {
+    id: null, status: 'offline', water_level: null, battery_pct: null, rssi_dbm: null,
     temperature_c: null, humidity_pct: null, pressure_hpa: null,
     rise_rate_cm_hr: 0, last_reading: null, is_online: false,
 };
 
-function toSensorData(r: SensorRow): SensorData {
-    const lastReadingTs = r.last_reading ? new Date(r.last_reading).getTime() : 0;
-    const isStale = !lastReadingTs || Date.now() - lastReadingTs > SENSOR_STALE_MS;
-    const online = r.is_online !== false && !isStale && r.status !== 'sensor_fault' && r.status !== 'offline';
+function toSensorData(r: SensorRow, receivedAt: number, now: number): SensorData {
+    const level = r.water_level ?? null;
+    const online = level !== null && r.is_online !== false && r.status !== 'sensor_fault' && r.status !== 'offline'
+        && !isReadingStale(r.last_reading, receivedAt, now);
+    if (!online) {
+        return {
+            ...NO_READING,
+            id: r.id ?? null,
+            status: r.status === 'sensor_fault' ? 'sensor_fault' : 'offline',
+            last_reading: r.last_reading ?? null,
+        };
+    }
     return {
         id: r.id ?? null,
-        status: online ? (r.status || 'safe') : 'offline',
-        water_level: r.water_level ?? 0,
+        status: r.status || floodStatus(level),
+        water_level: level,
         battery_pct: r.battery_pct ?? null,
         rssi_dbm: r.rssi_dbm ?? null,
         temperature_c: r.temperature_c ?? null,
@@ -61,28 +71,37 @@ function toSensorData(r: SensorRow): SensorData {
         pressure_hpa: r.pressure_hpa ?? null,
         rise_rate_cm_hr: r.rise_rate_cm_hr ?? 0,
         last_reading: r.last_reading ?? null,
-        is_online: online,
+        is_online: true,
     };
 }
 
 export function useLiveSensor({ intervalMs = 5000, realtime = false }: { intervalMs?: number; realtime?: boolean } = {}): SensorData {
-    const [sensor, setSensor] = useState<SensorData>(INITIAL_SENSOR_DATA);
+    const [latest, setLatest] = useState<{ row: SensorRow; receivedAt: number } | null>(null);
+    // Moves on every poll, even a failed one, so a reading goes old on screen while the network is down
+    const [now, setNow] = useState(0);
 
     useEffect(() => {
         let timer: ReturnType<typeof setInterval> | undefined;
         let inflight: AbortController | undefined;
 
+        const receive = (row: SensorRow | null) => {
+            const receivedAt = Date.now();
+            setNow(receivedAt);
+            setLatest(row && { row, receivedAt });
+        };
+
         const fetchLatest = () => {
+            setNow(Date.now());
             inflight?.abort();
             inflight = new AbortController();
             fetch(`/api/bencana/sensors?_t=${Date.now()}`, { cache: 'no-store', signal: inflight.signal })
                 .then(res => res.json())
                 .then((d: { success?: boolean; sensors?: SensorRow[] }) => {
-                    const list = d.success && Array.isArray(d.sensors) ? d.sensors : [];
-                    const target = list.find(s => s.name === DEFAULT_SENSOR_NODE) || list[0];
-                    if (target) setSensor(toSensorData(target));
+                    if (!d.success || !Array.isArray(d.sensors)) return;
+                    // Never fall back to another node: its level would be shown under this node's name
+                    receive(d.sensors.find(s => s.name === DEFAULT_SENSOR_NODE) ?? null);
                 })
-                .catch(() => {}); // network blip or abort: keep last known reading
+                .catch(() => {}); // network blip or abort: the last reading stays until it is too old
         };
 
         const start = () => {
@@ -103,7 +122,7 @@ export function useLiveSensor({ intervalMs = 5000, realtime = false }: { interva
         const channel = supabase?.channel('sensor_changes')
             .on('postgres_changes',
                 { event: 'UPDATE', schema: 'public', table: 'nadi_bencana_sensors', filter: `name=eq.${DEFAULT_SENSOR_NODE}` },
-                (payload) => { if (payload.new) setSensor(toSensorData(payload.new as SensorRow)); })
+                (payload) => { if (payload.new) receive(payload.new as SensorRow); })
             .subscribe();
 
         return () => {
@@ -113,5 +132,5 @@ export function useLiveSensor({ intervalMs = 5000, realtime = false }: { interva
         };
     }, [intervalMs, realtime]);
 
-    return sensor;
+    return latest ? toSensorData(latest.row, latest.receivedAt, now) : NO_READING;
 }

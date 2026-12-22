@@ -1,8 +1,8 @@
 /**
  * Disaster Relief Volunteer Jobs API
  * 
- * Manages disaster response tasks (SOS requests, cleanup squads, supplies delivery),
- * volunteer assignments, and background AI moderation.
+ * Manages neighbour help requests (cleanup, moving things, supplies), volunteer
+ * assignments, and AI bounty points. Not a rescue channel: danger to life goes to 999.
  */
 import { NextResponse } from 'next/server';
 import { after } from 'next/server';
@@ -135,7 +135,7 @@ export async function POST(request: Request) {
             return NextResponse.json({ success: true });
         }
 
-        // 3. Action: Submit new task with asynchronous AI moderation
+        // 3. Action: Submit new task
         if (action === 'submit') {
             if (!name || !req) return NextResponse.json({ success: false, error: 'Name and request are required.' }, { status: 400 });
             if (!user) return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
@@ -167,7 +167,7 @@ export async function POST(request: Request) {
                 return NextResponse.json({ success: false, error: 'Gagal menyimpan permohonan. Sila cuba lagi.' }, { status: 500 });
             }
 
-            // Background task: evaluates content appropriateness and sets bounty points
+            // Background task: sets bounty points. AI only advises: it must never hide a request for help
             after(async () => {
                 try {
                     // Phone number stays out of the prompt: moderation doesn't need it
@@ -192,10 +192,12 @@ Respond with JSON:
                     });
 
                     const parsedData = JSON.parse(result.choices[0]?.message?.content || '{}');
-                    const { error: modError } = parsedData.isInappropriate
-                        ? await adminSupabase.from('nadi_bencana_jobs').update({ status: 'banned', bounty: 0 }).eq('id', jobRecord.id)
-                        : await adminSupabase.from('nadi_bencana_jobs').update({ bounty: parsedData.bountyPoints || 30 }).eq('id', jobRecord.id);
-                    if (modError) console.error('Moderation update failed:', modError.message);
+                    if (parsedData.isInappropriate) console.warn('[bencana/jobs] AI flagged for human review:', jobRecord.id);
+                    const { error: bountyError } = await adminSupabase
+                        .from('nadi_bencana_jobs')
+                        .update({ bounty: parsedData.isInappropriate ? 0 : parsedData.bountyPoints || 30 })
+                        .eq('id', jobRecord.id);
+                    if (bountyError) console.error('Bounty update failed:', bountyError.message);
                 } catch (e) {
                     console.error('Background AI Task Failed:', e);
                 }

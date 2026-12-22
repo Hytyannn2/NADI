@@ -20,7 +20,7 @@ interface ChartDataPoint {
 }
 
 interface SensorTrendChartProps {
-    currentWaterLevel: number; // Water level value
+    currentWaterLevel: number | null; // Water level value; null = no current reading
     unit?: 'm' | 'cm';        // Explicit unit declaration. Default: 'm' (meters)
     status?: string;          // e.g. 'safe', 'warning', 'danger', 'sensor_fault', 'offline'
     lastReadingTime?: string | number | null; // Last ping timestamp

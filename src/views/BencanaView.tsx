@@ -1,7 +1,7 @@
 /**
  * Disaster Management & Flood Monitoring View
  * 
- * Displays live IoT river water level sensors, JPS telemetry, nearest evacuation
+ * Displays the prototype river water level sensor, a link to JPS levels, nearest evacuation
  * centers (PPS), weather radars, and emergency SOS coordination.
  */
 'use client';
@@ -28,13 +28,20 @@ import { useLiveSensor } from '@/src/hooks/useLiveSensor';
 import { createClient } from '@/src/lib/supabase/client';
 import useSWR from 'swr';
 import { ALL_KELANTAN_PPS_CENTERS } from '@/src/data/kelantanPpsCenters';
-import { JPS_KELANTAN_STATIONS, TAMBATAN_DRAJA } from '@/src/data/jpsKelantanStations';
 import { DEFAULT_SENSOR_NODE, KELANTAN_JAJAHAN } from '@/src/config/constants';
 import { matchCivicSearch, scoreCivicSearch } from '@/src/lib/search/fuzzySearch';
 import { getDistanceKm } from '@/src/lib/format';
-import { hoursToDanger } from '@/src/lib/flood';
+import { hoursToDanger, PROTOTYPE_NOTE, SENSOR_STATUS_TEXT } from '@/src/lib/flood';
 import { sound } from '@/src/lib/audio/soundEffects';
 import PpsVerificationModal from '@/src/components/PpsVerificationModal';
+
+const JPS_KELANTAN_URL = 'https://publicinfobanjir.water.gov.my/aras-air/data-paras-air/?state=KEL&lang=ms';
+
+const prototypeChip = (
+    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-400 text-black uppercase">
+        Prototaip
+    </span>
+);
 
 export interface FloodZone {
     district: string;
@@ -88,28 +95,41 @@ export default function BencanaView() {
         return <SunMedium className="w-7 h-7 text-amber-400" />;
     };
 
-    // LoRaWAN sensor data — full telemetry from hardware + BME280 (polling paused while tab hidden)
+    // Prototype river sensor: water level + BME280 (polling paused while tab hidden)
     const sensorData = useLiveSensor({ realtime: true });
     const sensorStatus = sensorData.status;
-    const etaToDanger = hoursToDanger(sensorData.water_level, sensorData.rise_rate_cm_hr);
-    const sensorLabels: Record<string, { text: string; style: string }> = {
-        safe: { text: 'SELAMAT', style: 'bg-[#10B981]/10 text-[#10B981] border border-[#10B981]/20' },
-        warning: { text: 'AMARAN', style: 'bg-orange-500/10 text-orange-400 border border-orange-500/20' },
-        danger: { text: 'BAHAYA', style: 'bg-red-500/20 text-red-500 border border-red-500/30' },
-        offline: { text: 'TERPUTUS', style: 'bg-zinc-800 text-zinc-400 border border-zinc-700' },
-        sensor_fault: { text: 'SENSOR ROSAK', style: 'bg-red-500/20 text-red-400 border border-red-500/40' },
+    const waterCm = sensorData.water_level === null ? null : Math.round(sensorData.water_level * 100);
+    const etaToDanger = sensorData.water_level === null ? null : hoursToDanger(sensorData.water_level, sensorData.rise_rate_cm_hr);
+    const sensorStyles: Record<string, string> = {
+        safe: 'bg-[#10B981]/10 text-[#10B981] border border-[#10B981]/20',
+        warning: 'bg-orange-500/10 text-orange-400 border border-orange-500/20',
+        danger: 'bg-red-500/20 text-red-500 border border-red-500/30',
+        offline: 'bg-zinc-800 text-zinc-200 border border-zinc-600',
+        sensor_fault: 'bg-red-500/20 text-red-400 border border-red-500/40',
     };
-    const currentSensor = sensorLabels[sensorStatus] || sensorLabels.offline;
+    const currentSensor = {
+        text: SENSOR_STATUS_TEXT[sensorStatus] ?? SENSOR_STATUS_TEXT.offline,
+        style: sensorStyles[sensorStatus] ?? sensorStyles.offline,
+    };
 
     // Helper: format "last seen" as relative time
     const formatLastSeen = (iso: string | null) => {
-        if (!iso) return 'Never';
-        const diff = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
-        if (diff < 60) return `${diff}s ago`;
-        if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-        if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-        return `${Math.floor(diff / 86400)}d ago`;
+        if (!iso) return 'Belum ada';
+        const diff = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+        if (diff < 60) return `${diff} saat lalu`;
+        if (diff < 3600) return `${Math.floor(diff / 60)} minit lalu`;
+        if (diff < 86400) return `${Math.floor(diff / 3600)} jam lalu`;
+        return `${Math.floor(diff / 86400)} hari lalu`;
     };
+
+    // One plain sentence under the sensor name: how fresh the reading is, or why there is none
+    const sensorNote = sensorData.is_online
+        ? `Dibaca ${formatLastSeen(sensorData.last_reading)}.`
+        : sensorStatus === 'sensor_fault'
+            ? 'Sensor gagal membaca. Air mungkin terlalu tinggi, atau sensor rosak. Ini tidak bermaksud selamat.'
+            : sensorData.last_reading
+                ? `Bacaan terakhir ${formatLastSeen(sensorData.last_reading)}, terlalu lama untuk dipercayai. Ini tidak bermaksud selamat.`
+                : 'Tiada bacaan diterima. Ini tidak bermaksud selamat.';
 
     // RSSI signal bars (0-4 bars based on dBm)
     const getSignalBars = (rssi: number | null): number => {
@@ -149,7 +169,6 @@ export default function BencanaView() {
         }
     };
     const [searchPps, setSearchPps] = useState<string>('');
-    const [searchJps, setSearchJps] = useState<string>('');
     const [displayLimit, setDisplayLimit] = useState<number>(24);
     const [showSosModal, setShowSosModal] = useState<boolean>(false);
     const [verifyCenter, setVerifyCenter] = useState<{
@@ -332,7 +351,7 @@ export default function BencanaView() {
             try {
                 await navigator.share({
                     title: 'NADI Bencana — Pemantauan Paras Air & PPS',
-                    text: 'Pantau status paras air sungai, amaran bencana banjir & lokasi pusat pemindahan (PPS) aktif secara langsung di NADI:',
+                    text: 'Lihat sensor paras air prototaip, cuaca dan senarai pusat pemindahan (PPS) Kelantan di NADI:',
                     url: window.location.href,
                 });
             } catch {}
@@ -400,7 +419,22 @@ export default function BencanaView() {
                 <div className="mb-5 space-y-3">
                     <div className="h-32 skeleton rounded-3xl" />
                 </div>
-            ) : weather && (() => {
+            ) : !weather ? (
+                <div className="mb-5 p-4 rounded-3xl border bg-zinc-900/90 border-zinc-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                        <p className="text-sm font-bold text-white">Cuaca dan risiko banjir: TIADA DATA</p>
+                        <p className="text-xs text-zinc-200 mt-1">Data cuaca belum dapat dimuatkan. Ini tidak bermaksud selamat.</p>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => refreshWeather()}
+                        className="min-h-11 px-4 rounded-xl text-sm font-bold bg-zinc-800 text-white border border-zinc-600 shrink-0"
+                    >
+                        Cuba lagi
+                    </button>
+                </div>
+            ) : (() => {
+                const { aqi, pm25, pm10 } = weather;
                 const isBmeLive = Boolean(sensorData.is_online && (sensorData.temperature_c !== null || sensorData.humidity_pct !== null));
                 const effectiveTemp = (sensorData.is_online && sensorData.temperature_c !== null)
                     ? Math.round(sensorData.temperature_c * 10) / 10
@@ -505,13 +539,13 @@ export default function BencanaView() {
                                             <Activity className="w-3.5 h-3.5" /> KUALITI UDARA (IPU / API)
                                         </span>
                                         <div className="flex items-baseline gap-2">
-                                            <span className={`text-3xl font-bold ${weather.aqi > 100 ? 'text-orange-400' : weather.aqi > 50 ? 'text-amber-400' : 'text-emerald-400'}`}>
-                                                {weather.aqi} <span className="text-xs text-zinc-400 font-normal">IPU</span>
+                                            <span className={`text-3xl font-bold ${aqi === null ? 'text-zinc-400' : aqi > 100 ? 'text-orange-400' : aqi > 50 ? 'text-amber-400' : 'text-emerald-400'}`}>
+                                                {aqi ?? '—'} <span className="text-xs text-zinc-400 font-normal">IPU</span>
                                             </span>
                                             <span className={`text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full border ${
-                                                weather.aqi > 200 ? 'bg-purple-500/20 text-purple-400 border-purple-500/30' : weather.aqi > 100 ? 'bg-orange-500/20 text-orange-400 border-orange-500/30' : weather.aqi > 50 ? 'bg-amber-500/20 text-amber-400 border-amber-500/30' : 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
+                                                aqi === null ? 'bg-zinc-800 text-zinc-200 border-zinc-600' : aqi > 200 ? 'bg-purple-500/20 text-purple-400 border-purple-500/30' : aqi > 100 ? 'bg-orange-500/20 text-orange-400 border-orange-500/30' : aqi > 50 ? 'bg-amber-500/20 text-amber-400 border-amber-500/30' : 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
                                             }`}>
-                                                {weather.aqi <= 50 ? 'BAIK' : weather.aqi <= 100 ? 'SEDERHANA' : weather.aqi <= 200 ? 'TIDAK SIHAT' : 'SANGAT TIDAK SIHAT'}
+                                                {aqi === null ? 'TIADA DATA' : aqi <= 50 ? 'BAIK' : aqi <= 100 ? 'SEDERHANA' : aqi <= 200 ? 'TIDAK SIHAT' : 'SANGAT TIDAK SIHAT'}
                                             </span>
                                         </div>
                                     </div>
@@ -523,11 +557,11 @@ export default function BencanaView() {
                                 <div className="grid grid-cols-2 gap-3 relative z-10">
                                     <div className="p-2 rounded-xl bg-zinc-900/90 border border-zinc-800 flex items-center justify-between text-xs">
                                         <span className="text-zinc-400 font-medium">PM2.5</span>
-                                        <strong className={weather.pm25 > 12 ? 'text-amber-400' : 'text-emerald-400'}>{weather.pm25} µg/m³</strong>
+                                        <strong className={pm25 === null ? 'text-zinc-400' : pm25 > 12 ? 'text-amber-400' : 'text-emerald-400'}>{pm25 ?? '—'} µg/m³</strong>
                                     </div>
                                     <div className="p-2 rounded-xl bg-zinc-900/90 border border-zinc-800 flex items-center justify-between text-xs">
                                         <span className="text-zinc-400 font-medium">PM10</span>
-                                        <strong className={weather.pm10 > 54 ? 'text-amber-400' : 'text-emerald-400'}>{weather.pm10} µg/m³</strong>
+                                        <strong className={pm10 === null ? 'text-zinc-400' : pm10 > 54 ? 'text-amber-400' : 'text-emerald-400'}>{pm10 ?? '—'} µg/m³</strong>
                                     </div>
                                 </div>
                             </div>
@@ -594,26 +628,25 @@ export default function BencanaView() {
                 className="mb-6 p-4 rounded-3xl border shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-zinc-900/90 border-zinc-800"
             >
                 <div className="flex items-center gap-3">
-                    <div className="p-2.5 rounded-2xl bg-emerald-500/15 text-emerald-400 shrink-0">
-                        <Radio className="w-4 h-4 animate-pulse" />
+                    <div className={`p-2.5 rounded-2xl shrink-0 ${sensorData.is_online ? 'bg-emerald-500/15 text-emerald-400' : 'bg-zinc-800 text-zinc-400'}`}>
+                        <Radio className={`w-4 h-4 ${sensorData.is_online ? 'animate-pulse' : ''}`} />
                     </div>
                     <div>
                         <div className="flex items-center gap-2">
                             <span className="font-bold text-xs text-white">Paras Air Sungai</span>
+                            {prototypeChip}
                         </div>
                         <p className="text-[11px] text-zinc-400 mt-0.5">
                             {DEFAULT_SENSOR_NODE} · Jambatan Sultan Yahya Petra
                         </p>
+                        <p className="text-xs text-zinc-200 mt-1">{sensorNote}</p>
+                        <p className="text-xs text-zinc-400 mt-0.5">{PROTOTYPE_NOTE}</p>
                     </div>
                 </div>
 
                 <div className="flex items-center gap-2.5 shrink-0">
                     <span className={`text-[10px] font-bold px-3 py-1.5 rounded-full uppercase transition-colors border ${currentSensor.style}`}>
-                        {sensorData.is_online === false || sensorData.status === 'offline' || sensorData.status === 'sensor_fault'
-                            ? currentSensor.text
-                            : sensorData.water_level > 0
-                                ? `${Math.round(sensorData.water_level * 100)} cm · ${currentSensor.text}`
-                                : currentSensor.text}
+                        {waterCm === null ? currentSensor.text : `${waterCm} cm · ${currentSensor.text}`}
                     </span>
 
                     <button
@@ -713,11 +746,11 @@ export default function BencanaView() {
                                             {sensorStatus === 'danger' && (
                                                 <motion.div 
                                                     initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-                                                    className="absolute inset-0 z-10 pointer-events-none bg-red-500/20 border-4 border-red-500 animate-pulse"
+                                                    className="absolute inset-0 z-10 pointer-events-none bg-red-500/20 border-4 border-red-500"
                                                 >
-                                                    <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-red-600 text-white px-6 py-3 rounded-full font-bold uppercase tracking-widest shadow-2xl flex items-center gap-3">
-                                                        <ShieldAlert className="w-6 h-6" />
-                                                        BERPINDAH SEGERA
+                                                    <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-red-600 text-white px-5 py-3 rounded-2xl font-bold text-sm shadow-2xl flex items-center gap-3 w-max max-w-[90%]">
+                                                        <ShieldAlert className="w-6 h-6 shrink-0" />
+                                                        Paras bahaya demo · bukan amaran rasmi
                                                     </div>
                                                 </motion.div>
                                             )}
@@ -1000,7 +1033,7 @@ export default function BencanaView() {
                                             <p className="text-xs font-bold text-red-400"> AMARAN: Paras Air Naik Cepat</p>
                                             <p className="text-[10px] text-red-400/80 mt-0.5">
                                                 Paras air naik {sensorData.rise_rate_cm_hr} cm/jam
-                                                {etaToDanger !== null && <> — dianggarkan {Math.max(1, Math.round(etaToDanger))} jam sebelum tahap bahaya</>}
+                                                {etaToDanger !== null && <> — dianggarkan {Math.max(1, Math.round(etaToDanger))} jam sebelum paras bahaya demo</>}
                                             </p>
                                         </div>
                                     </div>
@@ -1008,16 +1041,16 @@ export default function BencanaView() {
 
                                 <div className="flex items-center justify-between mb-4 relative z-10">
                                     <div className="flex items-center gap-3">
-                                        <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${
-                                            sensorStatus === 'danger' ? 'bg-red-500/20' : sensorStatus === 'warning' ? 'bg-orange-500/20' : 'bg-emerald-500/20'
-                                        }`}>
-                                            <Radio className={`w-5 h-5 ${
-                                                sensorStatus === 'danger' ? 'text-red-500' : sensorStatus === 'warning' ? 'text-orange-400' : 'text-emerald-400'
-                                            }`} />
+                                        <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${currentSensor.style}`}>
+                                            <Radio className="w-5 h-5" />
                                         </div>
                                         <div>
-                                            <h3 className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>{DEFAULT_SENSOR_NODE}</h3>
-                                            <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Jambatan Sultan Yahya Petra · Ultrasonic · LoRaWAN (AS923)</p>
+                                            <div className="flex items-center gap-2 flex-wrap">
+                                                <h3 className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>{DEFAULT_SENSOR_NODE}</h3>
+                                                {prototypeChip}
+                                            </div>
+                                            <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Jambatan Sultan Yahya Petra · Ultrasonik · LoRa 433 MHz</p>
+                                            <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>{sensorNote} {PROTOTYPE_NOTE}</p>
                                         </div>
                                     </div>
                                     <div className="flex items-center gap-2">
@@ -1032,8 +1065,8 @@ export default function BencanaView() {
                                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3 relative z-10">
                                     <div className="rounded-xl p-3" style={{ background: 'var(--bg-subtle)', border: '1px solid var(--border-default)' }}>
                                         <Droplets className={`w-4 h-4 mb-1 ${sensorStatus === 'danger' ? 'text-red-500' : 'text-blue-400'}`} />
-                                        <p className={`text-xl font-bold ${sensorStatus === 'danger' ? 'text-red-500' : sensorStatus === 'warning' ? 'text-orange-400' : 'text-emerald-400'}`}>
-                                            {sensorData.water_level !== null && sensorData.water_level !== undefined ? Math.round(sensorData.water_level * 100) : '—'}
+                                        <p className={`text-xl font-bold ${sensorStatus === 'danger' ? 'text-red-500' : sensorStatus === 'warning' ? 'text-orange-400' : waterCm === null ? 'text-zinc-400' : 'text-emerald-400'}`}>
+                                            {waterCm ?? '—'}
                                         </p>
                                         <p className="text-[8px] font-bold uppercase tracking-widest" style={{ color: 'var(--text-muted)' }}>Water (cm)</p>
                                     </div>
@@ -1070,16 +1103,10 @@ export default function BencanaView() {
                                         <p className="text-[9px] font-bold uppercase tracking-widest flex items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
                                             <Thermometer className="w-3 h-3" /> On-Site Environmental (BME280)
                                         </p>
-                                        {sensorData.is_online ? (
-                                            <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
-                                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                                                Live Hardware
-                                            </span>
-                                        ) : (
-                                            <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/30" title="Sensor BME luar talian — papan pemuka menggunakan fallback API satelit">
-                                                Offline · Fallback Satelit Aktif
-                                            </span>
-                                        )}
+                                        <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
+                                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                                            Live Hardware
+                                        </span>
                                     </div>
                                     <div className="grid grid-cols-3 gap-3">
                                         <div className="rounded-xl p-3 flex flex-col items-center text-center" style={{ background: 'var(--bg-subtle)', border: '1px solid var(--border-default)' }}>
@@ -1121,144 +1148,24 @@ export default function BencanaView() {
                                 isOnline={sensorData.is_online}
                             />
 
-                            {/* Official JPS Threshold Benchmark — Tambatan D'Raja */}
-                            <div className="p-4 rounded-2xl" style={{ background: 'var(--bg-card)', border: '1px solid var(--border-default)' }}>
-                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-3">
-                                    <span className="text-[10px] font-bold uppercase tracking-widest flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
-                                        <Gauge className="w-3.5 h-3.5 text-emerald-400" />
-                                        Paras Penanda JPS — Sungai Kelantan (Tambatan D'Raja)
-                                    </span>
-                                    <span className="text-[9px] font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20 w-fit">
-                                        Disahkan JPS
-                                    </span>
-                                </div>
-                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
-                                    <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
-                                        <span className="text-[9px] font-bold uppercase tracking-wider text-emerald-400 block">Normal</span>
-                                        <span className="text-sm font-extrabold text-emerald-300">{TAMBATAN_DRAJA.normal.toFixed(2)} m</span>
-                                    </div>
-                                    <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20">
-                                        <span className="text-[9px] font-bold uppercase tracking-wider text-amber-400 block">Waspada</span>
-                                        <span className="text-sm font-extrabold text-amber-300">{TAMBATAN_DRAJA.alert.toFixed(2)} m</span>
-                                    </div>
-                                    <div className="p-2.5 rounded-xl bg-orange-500/10 border border-orange-500/20">
-                                        <span className="text-[9px] font-bold uppercase tracking-wider text-orange-400 block">Amaran</span>
-                                        <span className="text-sm font-extrabold text-orange-300">{TAMBATAN_DRAJA.warning.toFixed(2)} m</span>
-                                    </div>
-                                    <div className="p-2.5 rounded-xl bg-red-500/10 border border-red-500/20">
-                                        <span className="text-[9px] font-bold uppercase tracking-wider text-red-400 block">Bahaya</span>
-                                        <span className="text-sm font-extrabold text-red-300">{TAMBATAN_DRAJA.danger.toFixed(2)} m</span>
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* Official JPS Telemetry Stations — 31 Stations Across Kelantan */}
-                            <div className="p-5 rounded-2xl space-y-4" style={{ background: 'var(--bg-card)', border: '1px solid var(--border-default)' }}>
-                                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                                    <div>
-                                        <h3 className="text-xs font-bold uppercase tracking-widest flex items-center gap-2" style={{ color: 'var(--accent)' }}>
-                                            <Radio className="w-4 h-4 text-emerald-400" />
-                                            Stesen Paras Air Sungai JPS ({JPS_KELANTAN_STATIONS.length} Stesen Rasmi)
-                                        </h3>
-                                        <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                                            Paras air sungai terkini dan tahap amaran rasmi daripada Jabatan Pengairan dan Saliran
-                                        </p>
-                                    </div>
-                                    <div className="relative w-full md:w-72">
-                                        <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
-                                        <input
-                                            type="text"
-                                            placeholder="Cari stesen (e.g. Tambatan D'Raja)..."
-                                            value={searchJps}
-                                            onChange={(e) => setSearchJps(e.target.value)}
-                                            className="w-full pl-9 pr-8 py-1.5 rounded-xl text-xs border focus:outline-none text-white placeholder-zinc-500 shadow-inner"
-                                            style={{ background: 'var(--bg-subtle)', borderColor: 'var(--border-default)' }}
-                                        />
-                                        {searchJps && (
-                                            <button onClick={() => setSearchJps('')} className="absolute right-2.5 top-1/2 -translate-y-1/2 hover:text-white" style={{ color: 'var(--text-muted)' }}>
-                                                <X className="w-3.5 h-3.5" />
-                                            </button>
-                                        )}
-                                    </div>
-                                </div>
-
-                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                                    {JPS_KELANTAN_STATIONS.filter(st =>
-                                        !searchJps ||
-                                        st.name.toLowerCase().includes(searchJps.toLowerCase()) ||
-                                        st.district.toLowerCase().includes(searchJps.toLowerCase()) ||
-                                        st.id.toLowerCase().includes(searchJps.toLowerCase())
-                                    ).map((st) => {
-                                        const isTambatan = st.id === '0730671WL';
-                                        const sb = (() => {
-                                            if (st.level === null) return { text: 'TIADA DATA', cls: 'bg-zinc-800 text-zinc-400 border-zinc-700' };
-                                            if (st.level >= st.danger) return { text: 'BAHAYA', cls: 'bg-red-500/20 text-red-400 border-red-500/40' };
-                                            if (st.level >= st.warning) return { text: 'AMARAN', cls: 'bg-orange-500/20 text-orange-400 border-orange-500/40' };
-                                            if (st.level >= st.alert) return { text: 'WASPADA', cls: 'bg-amber-500/20 text-amber-400 border-amber-500/40' };
-                                            return { text: 'NORMAL', cls: 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40' };
-                                        })();
-
-                                        return (
-                                            <div
-                                                key={st.id}
-                                                className={`p-3.5 rounded-2xl border transition-all ${
-                                                    isTambatan
-                                                        ? 'bg-emerald-950/20 border-emerald-500/40 shadow-md ring-1 ring-emerald-500/30'
-                                                        : 'hover:border-zinc-700'
-                                                }`}
-                                                style={isTambatan ? {} : { background: 'var(--bg-subtle)', borderColor: 'var(--border-default)' }}
-                                            >
-                                                <div className="flex items-start justify-between gap-2 mb-2">
-                                                    <div className="min-w-0">
-                                                        <div className="flex items-center gap-1.5 mb-0.5">
-                                                            <span className={`w-2 h-2 rounded-full shrink-0 ${st.level !== null && st.level >= st.danger ? 'bg-red-500 animate-ping' : st.level !== null && st.level >= st.warning ? 'bg-orange-500 animate-pulse' : st.level !== null && st.level >= st.alert ? 'bg-amber-400' : 'bg-emerald-400'}`} />
-                                                            <h4 className="text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-                                                                {st.name}
-                                                            </h4>
-                                                        </div>
-                                                        <div className="flex items-center gap-1.5">
-                                                            {isTambatan && (
-                                                                <span className="text-[8px] font-bold px-1.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 shrink-0">
-                                                                    NODE A
-                                                                </span>
-                                                            )}
-                                                        </div>
-                                                        <p className="text-[10px] mt-0.5" style={{ color: 'var(--text-muted)' }}>{st.district} · {st.id}</p>
-                                                    </div>
-                                                    <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full border shrink-0 ${sb.cls}`}>
-                                                        {sb.text}
-                                                    </span>
-                                                </div>
-
-                                                <div className="flex items-center justify-between text-xs p-2 rounded-xl border mb-2" style={{ background: 'var(--bg-card)', borderColor: 'var(--border-default)' }}>
-                                                    <span className="text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>Paras Air:</span>
-                                                    <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
-                                                        {st.level !== null ? `${st.level.toFixed(2)} m` : '—'}
-                                                    </span>
-                                                </div>
-
-                                                <div className="grid grid-cols-4 gap-1 text-[8px] text-center font-bold">
-                                                    <div className="p-1 rounded border text-zinc-400" style={{ background: 'var(--bg-card)', borderColor: 'var(--border-default)' }}>
-                                                        <span className="block text-[7px] text-zinc-500">NORMAL</span>
-                                                        {st.normal.toFixed(1)}m
-                                                    </div>
-                                                    <div className="p-1 rounded bg-amber-500/10 border border-amber-500/20 text-amber-400">
-                                                        <span className="block text-[7px] text-amber-500/60">ALERT</span>
-                                                        {st.alert.toFixed(1)}m
-                                                    </div>
-                                                    <div className="p-1 rounded bg-orange-500/10 border border-orange-500/20 text-orange-400">
-                                                        <span className="block text-[7px] text-orange-500/60">WARNING</span>
-                                                        {st.warning.toFixed(1)}m
-                                                    </div>
-                                                    <div className="p-1 rounded bg-red-500/10 border border-red-500/20 text-red-400">
-                                                        <span className="block text-[7px] text-red-500/60">DANGER</span>
-                                                        {st.danger.toFixed(1)}m
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        );
-                                    })}
-                                </div>
+                            {/* JPS levels: NADI has no live JPS feed yet, so it links out instead of showing typed-in numbers */}
+                            <div className="p-5 rounded-2xl" style={{ background: 'var(--bg-card)', border: '1px solid var(--border-default)' }}>
+                                <h3 className="text-sm font-bold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
+                                    <Radio className="w-4 h-4 text-zinc-400" />
+                                    Paras sungai JPS: TIADA DATA dalam NADI
+                                </h3>
+                                <p className="text-xs mt-1.5" style={{ color: 'var(--text-secondary)' }}>
+                                    NADI belum bersambung dengan stesen Jabatan Pengairan dan Saliran (JPS). Semak paras dan masa bacaan terus di laman JPS.
+                                </p>
+                                <a
+                                    href={JPS_KELANTAN_URL}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="mt-3 w-full sm:w-fit min-h-11 px-4 rounded-xl text-sm font-bold inline-flex items-center justify-center"
+                                    style={{ background: 'var(--accent)', color: 'var(--text-on-accent)' }}
+                                >
+                                    Buka laman JPS Kelantan
+                                </a>
                             </div>
                         </motion.div>
                     )}
