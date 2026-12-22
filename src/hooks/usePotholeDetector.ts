@@ -21,8 +21,6 @@ export interface SensorAnomalyEvent {
   locationLabel?: string;
 }
 
-export type PotholeDetection = SensorAnomalyEvent;
-
 export interface UsePotholeDetectorOptions {
   onAnomalyDetected?: (event: SensorAnomalyEvent) => void;
   enabled?: boolean;

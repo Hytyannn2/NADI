@@ -91,10 +91,6 @@ class DialectSpeechSynthesizer {
 
     this.synth.speak(utterance);
   }
-
-  public stop() {
-    if (this.synth) this.synth.cancel();
-  }
 }
 
 export const dialectTTS = new DialectSpeechSynthesizer();

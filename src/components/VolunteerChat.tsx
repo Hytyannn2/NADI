@@ -6,7 +6,7 @@
  */
 'use client';
 import { useState, useRef, useEffect } from 'react';
-import { Send, X, Camera } from 'lucide-react';
+import { Send, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { createClient } from '@/src/lib/supabase/client';
 import { useAuth } from '@/src/context/AuthContext';
@@ -106,9 +106,6 @@ export default function VolunteerChat({ jobId, jobName, onClose }: { jobId: stri
                 </div>
 
                 <form onSubmit={e => { e.preventDefault(); send(); }} className="p-3 border-t border-zinc-800 flex gap-2">
-                    <button type="button" className="p-3 text-zinc-500 hover:text-[#C5A367] rounded-xl hover:bg-zinc-800 transition-colors">
-                        <Camera className="w-4 h-4" />
-                    </button>
                     <input value={input} onChange={e => setInput(e.target.value)} placeholder="Tulis mesej di sini..."
                         className="flex-1 bg-[#121214] border border-zinc-800 rounded-xl px-4 py-3 text-sm text-white placeholder:text-zinc-600 outline-none" />
                     <button type="submit" disabled={!input.trim()}

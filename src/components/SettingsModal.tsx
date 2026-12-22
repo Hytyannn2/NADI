@@ -10,7 +10,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import Link from 'next/link';
 import {
   X, Sun, Moon, Monitor, LogOut, Eye, Baseline, Activity, Palette,
-  Clock, Volume2, RefreshCw, LayoutGrid, SlidersHorizontal, ShieldCheck, Scale,
+  Clock, Volume2, LayoutGrid, SlidersHorizontal, ShieldCheck, Scale,
   Bell, Siren, MapPin, MapPinOff, Download, Trash2, Radio, Gauge,
   MoonStar, Shield, FileJson, FileSpreadsheet, Smartphone, AlertTriangle
 } from 'lucide-react';
@@ -22,7 +22,7 @@ import { sound } from '@/src/lib/audio/soundEffects';
 import {
   useTheme, THEMES, SENSOR_SAMPLING_RATES,
   type FontSize, type ColorblindMode, type ThemeId, type ClockFormat,
-  type AutoRefreshRate, type NotifRadius, type LocationPrecision
+  type NotifRadius, type LocationPrecision
 } from '@/src/context/ThemeContext';
 
 // Settings tab definitions
@@ -344,27 +344,6 @@ export default function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
         />
       </div>
 
-      {/* Auto-Refresh Rate */}
-      <div className="p-3 rounded-2xl" style={{ background: 'var(--bg-subtle)' }}>
-        <div className="flex items-center gap-2 mb-3">
-          <RefreshCw className="w-4 h-4 text-blue-500" />
-          <div>
-            <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>Kadar Kemaskini Paparan</p>
-            <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Kekerapan data dipaparkan semula di skrin</p>
-          </div>
-        </div>
-        <PillSelector
-          options={[
-            { value: '30s' as AutoRefreshRate, label: '30s' },
-            { value: '1m' as AutoRefreshRate, label: '1 min' },
-            { value: '5m' as AutoRefreshRate, label: '5 min' },
-            { value: 'off' as AutoRefreshRate, label: 'Off' },
-          ]}
-          value={themeCtx.autoRefresh}
-          onChange={themeCtx.setAutoRefresh}
-          columns={4}
-        />
-      </div>
     </div>
   );
 

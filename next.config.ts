@@ -26,7 +26,7 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       {
-        source: '/(favicon.ico|favicon.jpg|icon.jpg|logo.png|images/.*|manifest.json|llms.txt)',
+        source: '/(favicon.ico|favicon.jpg|icon.jpg|logo.png|images/.*|manifest.json)',
         headers: [
           {
             key: 'Cache-Control',
