@@ -11,11 +11,7 @@ import { NextResponse, after } from 'next/server';
 import type { SensorStatus } from '@/src/lib/db/flood';
 import { run } from '@/src/lib/db/query';
 import { ApiError, clientIp, limit, readJson, requiredText, route, serverDb } from '@/src/lib/server/api';
-import { sendSensorAlert, type AlertRisk } from '@/src/lib/telegram';
-
-// The same alert is not repeated within this time. A worse one always goes out.
-const ALERT_COOLDOWN_MS = 30 * 60 * 1000;
-const LESS_SERIOUS: Record<AlertRisk, AlertRisk[]> = { fault: [], warning: ['fault'], danger: ['fault', 'warning'] };
+import { sendDueAlerts } from '@/src/lib/sensorAlerts';
 
 // [payload field, column, lowest, highest]
 const OPTIONAL_FIELDS = [
@@ -72,26 +68,6 @@ export const POST = route(async request => {
     const now: SensorStatus = await run(db.from('sensor_status').select('*').eq('id', sensor.id).single());
 
     // Runs after the answer; Vercel keeps the function alive for it
-    if (now.risk === 'fault' || now.risk === 'warning' || now.risk === 'danger') {
-        const risk = now.risk;
-        after(() => alertOnce(now, risk).catch(e => console.error('[sensors] alert failed:', e)));
-    }
+    after(() => sendDueAlerts(db, sensor.id).catch(e => console.error('[sensors] alert failed:', e)));
     return NextResponse.json({ success: true, risk: now.risk, ...(ignored.length && { ignored }) });
 });
-
-async function alertOnce(sensor: SensorStatus, risk: AlertRisk) {
-    if (!process.env.TELEGRAM_BOT_TOKEN || !process.env.TELEGRAM_CHAT_ID) return;
-    const db = serverDb();
-    // Claim the alert in one update, so two servers cannot both send it
-    const allowed = [
-        'last_alert_at.is.null',
-        `last_alert_at.lt.${new Date(Date.now() - ALERT_COOLDOWN_MS).toISOString()}`,
-        ...LESS_SERIOUS[risk].map(r => `last_alert_risk.eq.${r}`),
-    ];
-    const claimed = await run(db.from('sensors')
-        .update({ last_alert_at: new Date().toISOString(), last_alert_risk: risk })
-        .eq('id', sensor.id).or(allowed.join(',')).select('id'));
-    if (!claimed.length) return;
-    // Not delivered: give the claim back, so the next reading tries again
-    if (!await sendSensorAlert(sensor, risk)) await run(db.from('sensors').update({ last_alert_at: null }).eq('id', sensor.id));
-}
