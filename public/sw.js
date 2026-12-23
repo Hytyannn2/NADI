@@ -1,5 +1,5 @@
 /**
- * NADI PWA Service Worker Engine (v4.5.0)
+ * NADI PWA Service Worker Engine (v4.12.0)
  * 
  * - App Shell & Core Static Asset Caching (Cache-First + Stale-While-Revalidate)
  * - Map Tile Cache Engine (LRU Bounded Cache for CartoDB, OSM, Esri, Stadia, Google)
@@ -7,7 +7,7 @@
  * - Safe Bypass for Next.js HMR/Dev and Realtime APIs (Supabase, Groq, OpenWeather)
  */
 
-const CACHE_NAME = 'nadi-v4.9.1-cache';
+const CACHE_NAME = 'nadi-v4.12.0-cache';
 const TILE_CACHE_NAME = 'nadi-map-tiles-v2';
 
 // Maximum map tiles to keep in storage (~10-15MB) to avoid phone quota exhaustion
