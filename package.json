@@ -9,7 +9,8 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "node scripts/format.check.mjs && node scripts/flood.check.mjs && node scripts/aduan.check.mjs"
+    "test": "node scripts/format.check.mjs && node scripts/flood.check.mjs && node scripts/aduan.check.mjs && npm run test:db",
+    "test:db": "node supabase/v2/access.test.mjs"
   },
   "dependencies": {
     "@marsidev/react-turnstile": "^1.6.1",
@@ -28,6 +29,7 @@
     "swr": "^2.4.1"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.4",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
     "@types/react": "^19",
