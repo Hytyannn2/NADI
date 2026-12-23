@@ -1,180 +1,80 @@
 /**
- * Public Aduan Ticket Verification Page
- * 
- * Looks up a printed NADI complaint ticket in the database and checks its
- * check code (see generatePayloadHash) against the stored record.
+ * Public status of one complaint: the page a printed ticket links to.
+ * Shows only the public summary. It says what NADI has on record, not that a document is genuine.
  */
 import Link from 'next/link';
-import { AlertOctagon, CheckCircle2, ArrowLeft, MapPin, FileText, SearchX } from 'lucide-react';
-import { generatePayloadHash } from '@/src/lib/pdf/generateAduanPdf';
-import { getAdminSupabase } from '@/src/lib/auth/serverAuth';
+import { AlertOctagon, ArrowLeft, CheckCircle2, MapPin, SearchX } from 'lucide-react';
+import { CIVIC_CATEGORIES, ticketNumber } from '@/src/lib/aduan';
+import { getPublicReport, type PublicReport } from '@/src/lib/db/reports';
+import { formatReportExact } from '@/src/lib/format';
+import { publicDb } from '@/src/lib/server/api';
 
-interface VerifyPageProps {
-  params: Promise<{ id: string }>;
-  searchParams: Promise<{ hash?: string }>;
+const STATUS = {
+  pending: 'Belum disemak', verified: 'Sudah disemak pegawai NADI', resolved: 'Selesai', rejected: 'Ditolak',
+};
+
+async function find(id: string): Promise<PublicReport | null | 'failed'> {
+  if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) return null;
+  // "Could not look" must not read as "there is no such report"
+  return getPublicReport(publicDb(), id).catch(() => 'failed' as const);
 }
 
-export default async function VerifyPage({ params, searchParams }: VerifyPageProps) {
-  const { id } = await params;
-  const { hash } = await searchParams;
-
-  const ticketId = `NADI-2026-${id.slice(-6).toUpperCase()}`;
-
-  // Fetches report record from Supabase
-  let reportRecord: {
-    id: string;
-    ticketId: string;
-    title: string;
-    status: string;
-    urgency: string;
-    locationName: string;
-    lat: number;
-    lng: number;
-    time: string;
-    confidenceScore: number;
-    aiDamageType: string;
-    repairCostMYR: string;
-  } | null = null;
-
-  try {
-    const supabase = getAdminSupabase();
-    const { data: record } = await supabase
-      .from('nadi_infra_reports')
-      .select('*')
-      .eq('id', id)
-      .single();
-
-    if (record) {
-      reportRecord = {
-        id: String(record.id),
-        ticketId,
-        title: record.ai_analysis?.damageType || 'Aduan Infrastruktur Awam',
-        status: ({ verified: 'Disahkan (Tindakan PBT)', resolved: 'Selesai', rejected: 'Ditolak' } as Record<string, string>)[record.status] || 'Dalam Semakan',
-        urgency: record.ai_analysis?.severityScore >= 4 ? 'Tinggi' : 'Sederhana',
-        locationName: record.ai_analysis?.nearestRoadType || `${record.lat}°, ${record.lng}°`,
-        lat: Number(record.lat) || 0,
-        lng: Number(record.lng) || 0,
-        time: record.created_at || new Date().toISOString(),
-        confidenceScore: Number(record.confidence_score) || 0.9,
-        aiDamageType: record.ai_analysis?.repairMethod || 'Pembaikan Standard',
-        repairCostMYR: record.ai_analysis?.repairCostMYR || 'Mengikut Skop Kerosakan',
-      };
-    }
-  } catch (err) {
-    console.warn('[VerifyPage] DB query notice:', err);
-  }
-
-  const expectedHash = reportRecord
-    ? generatePayloadHash({ id: reportRecord.id, createdAt: reportRecord.time })
-    : '';
-
-  // A missing check code is not a match
-  const isHashValid = Boolean(reportRecord && hash && hash === expectedHash);
+export default async function VerifyPage({ params }: { params: Promise<{ id: string }> }) {
+  const report = await find((await params).id);
 
   return (
     <div className="min-h-screen bg-[#050507] text-white flex flex-col items-center justify-center p-4 sm:p-6 font-sans">
       <div className="w-full max-w-xl bg-zinc-900/90 border border-zinc-800 rounded-3xl p-6 sm:p-8 shadow-2xl relative overflow-hidden">
-        {/* Glow accent */}
         <div className="absolute -top-24 -right-24 w-60 h-60 bg-[#C5A367]/10 rounded-full blur-3xl pointer-events-none" />
 
-        {/* Navigation */}
         <div className="flex items-center justify-between mb-6 pb-4 border-b border-zinc-800">
           <Link href="/" className="flex items-center gap-2 text-xs text-zinc-400 hover:text-white transition-colors">
             <ArrowLeft className="w-4 h-4" /> Kembali ke Utama
           </Link>
           <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-[#C5A367]/15 text-[#C5A367] border border-[#C5A367]/30 uppercase tracking-widest">
-            Portal Pengesahan NADI
+            Status Aduan
           </span>
         </div>
 
-        {!reportRecord ? (
-          /* Not Found Banner */
-          <div className="space-y-4">
-            <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-3">
-              <SearchX className="w-6 h-6 text-amber-400 shrink-0 mt-0.5" />
-              <div>
-                <h1 className="text-sm font-bold text-amber-400 uppercase tracking-wide">
-                  🟡 REKOD TIDAK DITEMUI DALAM PANGKALAN DATA
-                </h1>
-                <p className="text-xs text-amber-200/80 mt-1 leading-relaxed">
-                  Tiada rekod aduan rasmi dijumpai bagi ID: <code className="text-amber-300 font-mono">{id}</code>. Rekod mungkin belum disegerakkan atau telah dipadam.
-                </p>
-              </div>
+        {report === 'failed' ? (
+          <div role="alert" className="p-4 rounded-2xl bg-red-500/10 border border-red-500/30 flex items-start gap-3">
+            <AlertOctagon className="w-6 h-6 text-red-500 shrink-0 mt-0.5" />
+            <div>
+              <h1 className="text-sm font-bold text-red-300">Rekod tidak dapat disemak sekarang</h1>
+              <p className="text-xs text-red-200 mt-1 leading-relaxed">Pangkalan data NADI tidak menjawab. Cuba lagi sebentar.</p>
             </div>
-            <div className="text-center pt-2">
-              <Link href="/" className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-white/10 hover:bg-white/20 transition-colors">
-                <ArrowLeft className="w-4 h-4" /> Buka Laman Utama NADI
-              </Link>
+          </div>
+        ) : !report ? (
+          <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-3">
+            <SearchX className="w-6 h-6 text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <h1 className="text-sm font-bold text-amber-300">Tiada rekod aduan ini</h1>
+              <p className="text-xs text-amber-100 mt-1 leading-relaxed">Pautan mungkin salah, atau aduan sudah dipadam atau ditolak.</p>
             </div>
           </div>
         ) : (
-          /* Found Record */
           <>
-            {/* Verification Status Banner */}
-            {isHashValid ? (
-              <div className="mb-6 p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-start gap-3">
-                <CheckCircle2 className="w-6 h-6 text-emerald-400 shrink-0 mt-0.5" />
-                <div>
-                  <h1 className="text-sm font-bold text-emerald-400 uppercase tracking-wide">
-                    🟢 SAH: REKOD SEPADAN
-                  </h1>
-                  <p className="text-xs text-emerald-200/80 mt-1 leading-relaxed">
-                    ID dan kod semakan tiket ini sepadan dengan rekod dalam pangkalan data NADI. Status di bawah ialah status terkini.
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <div className="mb-6 p-4 rounded-2xl bg-red-500/10 border border-red-500/30 flex items-start gap-3">
-                <AlertOctagon className="w-6 h-6 text-red-500 shrink-0 mt-0.5" />
-                <div>
-                  <h1 className="text-sm font-bold text-red-400 uppercase tracking-wide">
-                    🔴 AMARAN: KOD SEMAKAN TIDAK SEPADAN
-                  </h1>
-                  <p className="text-xs text-red-300/80 mt-1 leading-relaxed">
-                    Kod semakan tiada atau tidak sepadan dengan rekod pangkalan data NADI. Imbas semula kod QR pada tiket asal.
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {/* Ticket Details */}
-            <div className="space-y-4 bg-zinc-950/60 p-5 rounded-2xl border border-zinc-800/80">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-mono text-zinc-400">Tiket ID:</span>
-                <span className="text-xs font-mono font-bold text-red-400">{reportRecord.ticketId}</span>
-              </div>
-
-              <div className="flex items-start justify-between gap-4 pt-2 border-t border-zinc-800/50">
-                <span className="text-xs font-mono text-zinc-400">Jenis Aduan:</span>
-                <span className="text-xs font-bold text-right text-zinc-100">{reportRecord.title}</span>
-              </div>
-
-              <div className="flex items-center justify-between pt-2 border-t border-zinc-800/50">
-                <span className="text-xs font-mono text-zinc-400">Status Semasa:</span>
-                <span className="text-xs font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
-                  {reportRecord.status}
-                </span>
-              </div>
-
-              <div className="flex items-start justify-between gap-4 pt-2 border-t border-zinc-800/50">
-                <span className="text-xs font-mono text-zinc-400 flex items-center gap-1">
-                  <MapPin className="w-3.5 h-3.5 text-zinc-400" /> Lokasi:
-                </span>
-                <span className="text-xs font-semibold text-right text-zinc-200">{reportRecord.locationName}</span>
-              </div>
-
-              <div className="flex items-center justify-between pt-2 border-t border-zinc-800/50">
-                <span className="text-xs font-mono text-zinc-400 flex items-center gap-1">
-                  <FileText className="w-3.5 h-3.5 text-zinc-400" /> Anggaran Kos Pembaikan:
-                </span>
-                <span className="text-xs font-bold text-emerald-400">{reportRecord.repairCostMYR}</span>
+            <div className="mb-6 p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-start gap-3">
+              <CheckCircle2 className="w-6 h-6 text-emerald-400 shrink-0 mt-0.5" />
+              <div>
+                <h1 className="text-sm font-bold text-emerald-300">Aduan ini ada dalam rekod NADI</h1>
+                <p className="text-xs text-emerald-100 mt-1 leading-relaxed">Bandingkan butiran di bawah dengan tiket. Halaman ini tidak mengesahkan bahawa salinan bercetak itu tulen.</p>
               </div>
             </div>
-
-            {/* Verification Footnote */}
-            <div className="mt-6 pt-4 border-t border-zinc-800 text-center text-[10px] text-zinc-500">
-              Platform Operasi Sivik NADI • Kod Semakan: <code className="text-zinc-400">{hash || expectedHash}</code>
-            </div>
+            <dl className="space-y-3 bg-zinc-950/60 p-5 rounded-2xl border border-zinc-800/80 text-xs">
+              {[
+                ['Tiket', ticketNumber(report)],
+                ['Jenis', CIVIC_CATEGORIES.find(c => c.id === report.category)?.label],
+                ['Status', STATUS[report.status]],
+                ['Dilaporkan', formatReportExact(report.created_at)],
+                ['Kawasan', report.area_name ?? `Sekitar ${report.lat_approx}, ${report.lng_approx}`],
+              ].map(([label, value]) => (
+                <div key={label} className="flex items-start justify-between gap-4">
+                  <dt className="text-zinc-400 flex items-center gap-1">{label === 'Kawasan' && <MapPin className="w-3.5 h-3.5" />}{label}</dt>
+                  <dd className="font-bold text-right text-zinc-100">{value}</dd>
+                </div>
+              ))}
+            </dl>
           </>
         )}
       </div>

@@ -349,7 +349,6 @@ export default function AuthView({ onSuccess }: { onSuccess?: () => void }) {
         closest = 'Kota Bharu';
       }
 
-      console.log(`[NADI GPS] Detected: (${latitude.toFixed(4)}, ${longitude.toFixed(4)}) → Jajahan: ${closest}`);
 
       if (closest && isMounted) {
         setDetectedJajahan(closest);
@@ -553,45 +552,45 @@ export default function AuthView({ onSuccess }: { onSuccess?: () => void }) {
         setMode('verify_email');
         setResendCooldown(60);
         setMessageType('success');
-        setMessage(lang === 'BM' ? 'Kod 6-digit telah dihantar ke e-mel anda!' : '6-digit code sent to your email!');
+        // Supabase does not say when the e-mail already has an account, so the message covers both cases
+        setMessage(lang === 'BM'
+          ? 'Jika e-mel ini belum berdaftar, kod 6 digit sudah dihantar. Sudah ada akaun? Log masuk sahaja.'
+          : 'If this email is new, a 6-digit code has been sent. Already have an account? Just log in.');
       } else if (mode === 'forgot') {
         const { error } = await supabase.auth.resetPasswordForEmail(email, {
-          redirectTo: getAuthRedirectUrl(),
+          redirectTo: `${getAuthRedirectUrl()}?next=/auth/reset`,
           captchaToken: captchaToken || undefined,
         });
         if (error) throw error;
         setMessageType('success');
-        setMessage(lang === 'BM' ? 'Pautan menetapkan semula kata laluan telah dihantar!' : 'Password reset link sent to your email!');
+        setMessage(lang === 'BM' ? 'Jika e-mel ini berdaftar, pautan untuk tukar kata laluan sudah dihantar.' : 'If this email is registered, a password reset link has been sent.');
       } else {
         const { error } = await supabase.auth.signInWithPassword({ email, password, options: { captchaToken: captchaToken || undefined } });
         if (error) {
           const errMsg = (error.message || '').toLowerCase();
-          // If account doesn't exist in Supabase auth database, auto-switch to register mode keeping email & password prefilled
-          if (errMsg.includes('invalid login credentials') || errMsg.includes('user not found') || errMsg.includes('invalid_credentials')) {
-            setMode('register');
-            setMessageType('warning');
-            setMessage(
-              lang === 'BM' 
-                ? 'Akaun belum berdaftar. Kami telah memindahkan anda ke borang pendaftaran!' 
-                : 'Account not registered yet. Switched to sign-up form!'
-            );
-            return;
+          // Supabase gives the same answer for a wrong password and an unknown e-mail, so do not guess which
+          if (errMsg.includes('invalid login credentials') || errMsg.includes('invalid_credentials')) {
+            throw new Error(lang === 'BM'
+              ? 'E-mel atau kata laluan salah. Belum ada akaun? Pilih Daftar.'
+              : 'Wrong email or password. No account yet? Choose Register.');
           }
           // If email not confirmed, auto-switch to OTP verification screen
           if (errMsg.includes('email_not_confirmed') || errMsg.includes('email not confirmed')) {
             setOtpDigits(['', '', '', '', '', '']);
             setMode('verify_email');
+            const { error: resendError } = await supabase.auth.resend({ type: 'signup', email, options: { emailRedirectTo: getAuthRedirectUrl() } });
+            if (resendError) {
+              throw new Error(lang === 'BM'
+                ? 'E-mel anda belum disahkan, dan kod baru tidak dapat dihantar. Tekan hantar semula sebentar lagi.'
+                : 'Your email is not verified, and a new code could not be sent. Try resend in a moment.');
+            }
+            setResendCooldown(60);
             setMessageType('warning');
             setMessage(
               lang === 'BM'
                 ? 'Sila sahkan e-mel anda terlebih dahulu. Kod baru telah dihantar.'
                 : 'Please verify your email first. A new code has been sent.'
             );
-            // Auto-resend verification
-            try {
-              await supabase.auth.resend({ type: 'signup', email, options: { emailRedirectTo: getAuthRedirectUrl() } });
-              setResendCooldown(60);
-            } catch {}
             return;
           }
           throw error;
@@ -743,14 +742,14 @@ export default function AuthView({ onSuccess }: { onSuccess?: () => void }) {
       pass8Chars: '8+ Aksara',
       passUppercase: 'Huruf Besar (A-Z)',
       passNumber: 'Nombor (0-9)',
-      radarTitle: 'RADAR HUJAN & CUACA',
-      radarSub: 'Kemaskini Masa Nyata',
+      radarTitle: 'CUACA',
+      radarSub: 'Model Cuaca Open-Meteo',
       damageTitle: 'LAPOR KEROSAKAN',
       damageSub: 'Gambar & Lokasi Kawasan',
-      satelliteTag: '628+ PUSAT PEMINDAHAN (PPS)',
+      satelliteTag: 'PUSAT PEMINDAHAN (PPS) KELANTAN',
       systemLive: 'SISTEM AKTIF',
       eligibilityTitle: 'SEMAK KELAYAKAN BANTUAN',
-      eligibilitySub: 'Semak Kelayakan Anda Serta-Merta!',
+      eligibilitySub: 'Semakan Awal Umur & Pendapatan',
       bannerTitle: 'NADI — Platform Komuniti & Respons Bencana',
       navDisaster: 'Bencana',
       navAid: 'Bantuan',
@@ -762,7 +761,7 @@ export default function AuthView({ onSuccess }: { onSuccess?: () => void }) {
     },
     EN: {
       loginTitle: 'Login',
-      loginSub: 'Step into the world of smart civic analytics and real-time disaster management.',
+      loginSub: 'Log in to report local issues, see disaster information and find aid.',
       regTitle: 'Create Account',
       regSub: 'Join the national network of digital citizens on NADI Malaysia.',
       forgotTitle: 'Forgot Password',
@@ -795,15 +794,15 @@ export default function AuthView({ onSuccess }: { onSuccess?: () => void }) {
       pass8Chars: '8+ Chars',
       passUppercase: 'Uppercase (A-Z)',
       passNumber: 'Number (0-9)',
-      radarTitle: 'DOPPLER RAIN RADAR',
-      radarSub: '15-Min Real-Time Update',
+      radarTitle: 'WEATHER',
+      radarSub: 'Open-Meteo Weather Model',
       damageTitle: 'DAMAGE REPORTING',
-      damageSub: 'AI Photo & Road Impact Sensors',
-      satelliteTag: '628+ VERIFIED SATELLITE PPS',
+      damageSub: 'Photo & Location',
+      satelliteTag: 'KELANTAN EVACUATION CENTRES (PPS)',
       systemLive: 'SYSTEM LIVE',
-      eligibilityTitle: 'ELIGIBILITY CHECK ENGINE',
-      eligibilitySub: 'Check Your Eligibility Instantly!',
-      bannerTitle: 'NADI — Smart Civic Network & National Disaster Management',
+      eligibilityTitle: 'AID ELIGIBILITY',
+      eligibilitySub: 'First Check by Age & Income',
+      bannerTitle: 'NADI — Community & Disaster Response Platform',
       navDisaster: 'Disaster',
       navAid: 'Aid',
       navReports: 'Reports',

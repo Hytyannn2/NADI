@@ -1,12 +1,15 @@
 /**
  * Citizen Civic Reports & Road Defect View
  * 
- * Provides voice/text report submission, AI triage, automated PostGIS clustering,
- * dashcam anomaly capture, and JKR/PBT complaint ticket generation.
+ * Provides voice/text report submission, AI triage, dashcam anomaly capture, and a PDF
+ * that residents can send to an agency. NADI itself does not send reports to any agency yet.
+ *
+ * The list holds everyone's public summary, and the full report only for the user's own.
  */
 'use client';
 
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import useSWR from 'swr';
 import { createPortal } from 'react-dom';
 import {
     Check,
@@ -45,174 +48,67 @@ import GlobalVoiceMic from '@/src/components/GlobalVoiceMic';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '@/src/context/AuthContext';
-import { usePotholeContext, getDeviceFingerprint } from '@/src/context/PotholeDetectorContext';
+import { usePotholeContext } from '@/src/context/PotholeDetectorContext';
 import { useDashcam } from '../hooks/useDashcam';
 import { createClient } from '@/src/lib/supabase/client';
-import { generateAduanPdf, generatePayloadHash } from '@/src/lib/pdf/generateAduanPdf';
+import { generateAduanPdf } from '@/src/lib/pdf/generateAduanPdf';
 import { speakDialect } from '@/src/lib/speech/speakDialect';
 import { fileToJpegDataUrl, toJpegDataUrl } from '@/src/lib/image';
 import { formatReportRelative, formatReportExact } from '@/src/lib/format';
+import { suggestMeaning } from '@/src/lib/db/dialect';
+import { messageOf } from '@/src/lib/db/query';
+import {
+    correctReport, deleteReport, getMyReportPhoto, listMyReports, listPublicReports, sendReport,
+    type FullReport, type PublicReport, type ReportStatus, type Urgency,
+} from '@/src/lib/db/reports';
+import { fetchPlaceName } from '@/src/hooks/useWeather';
 import {
     CIVIC_CATEGORIES,
-    INFRA_FEED_COLUMNS,
     detectCategoryFromText,
     detectEmergencyProtocol,
     detectUrgencyFromText,
+    ticketNumber,
     type CivicCategory,
     type EmergencyProtocol,
 } from '@/src/lib/aduan';
 
-interface AiAnalysis {
-    severityScore: number;
-    severityLabel: string;
-    damageType: string;
-    estimatedWidth: string;
-    estimatedDepth: string;
-    repairMethod: string;
-    repairCostMYR: string;
-    priorityScore: number;
-    riskAssessment: string;
-    nearestRoadType: string;
-    recommendedAction: string;
-    routingAgency?: string;
-}
-
-// ai_analysis as stored: a full AiAnalysis plus the report text for citizen reports,
-// { category, hasPhoto } for dashcam potholes, null for plain sensor potholes.
-type StoredAiAnalysis = Partial<AiAnalysis> & {
-    category?: CivicCategory;
-    urgency?: 'Low' | 'Medium' | 'High';
-    originalText?: string;
-    translatedText?: string;
-    userIntendedMeaning?: string;
-    userCorrection?: string;
-    detectedDialect?: string;
-    feedbackGiven?: 'up' | 'down';
-    locationName?: string;
-    hasPhoto?: boolean;
+const STATUS_LABEL: Record<ReportStatus, string> = {
+    pending: 'Belum Disemak', verified: 'Disemak Pegawai NADI', resolved: 'Selesai', rejected: 'Ditolak',
 };
+const isConfirmed = (s: ReportStatus) => s === 'verified' || s === 'resolved';
+const URGENCY_LABEL: Record<Urgency, string> = { high: 'Tinggi', medium: 'Sederhana', low: 'Biasa' };
 
-// Officers move reports past 'pending' via /admin (citizens can only insert 'pending').
-type AnomalyStatus = 'pending' | 'verified' | 'resolved' | 'rejected';
-const STATUS_LABEL: Record<AnomalyStatus, string> = {
-    pending: 'Dalam Semakan', verified: 'Disahkan', resolved: 'Selesai', rejected: 'Ditolak',
-};
-const isConfirmed = (s: AnomalyStatus) => s === 'verified' || s === 'resolved';
+/** Everyone's summary. `own` has the private part, and exists only on the user's own reports. */
+type FeedReport = PublicReport & { own: FullReport | null };
 
-// One row of INFRA_FEED_COLUMNS
-interface InfraReportRow {
-    id: string;
-    user_id: string | null;
-    lat: string | number;
-    lng: string | number;
-    z_dropped: number | null;
-    verifications: number | null;
-    status: AnomalyStatus;
-    created_at: string;
-    title: string | null;
-    ai_analysis: StoredAiAnalysis | null;
-    confidence_score: number | null;
-}
-
-interface Anomaly {
-    id: string;
-    userId?: string;
-    lat: number;
-    lng: number;
-    category: CivicCategory;
-    zDropped: number;
-    verifications: number;
-    status: AnomalyStatus;
-    time: string;
-    createdAt?: string;
-    aiAnalysis: StoredAiAnalysis | null;
-    hasPhoto: boolean;
-    confidenceScore?: number;
-    title?: string;
-    originalText?: string;
-    translatedText?: string;
-    locationName?: string;
-    urgency?: 'Low' | 'Medium' | 'High';
-    detectedDialect?: string;
-    userIntendedMeaning?: string;
-    feedbackGiven?: 'up' | 'down';
-    suggestedAgency?: string;
-}
-
-function rowToAnomaly(row: InfraReportRow): Anomaly {
-    const ai: StoredAiAnalysis = row.ai_analysis ?? {};
-    const zDropped = Number(row.z_dropped) || 0;
-    return {
-        id: row.id,
-        userId: row.user_id ?? undefined,
-        lat: Number(row.lat),
-        lng: Number(row.lng),
-        category: ai.category ?? (zDropped > 0 ? 'jalan' : 'lain'),
-        zDropped,
-        verifications: Number(row.verifications) || 1,
-        status: row.status || 'pending',
-        createdAt: row.created_at,
-        time: formatReportRelative(row.created_at, true, 'Baru sahaja'),
-        title: row.title || ai.damageType || (zDropped ? `Lubang Jalan Dikesan (${zDropped.toFixed(1)}g)` : 'Aduan Infrastruktur'),
-        aiAnalysis: row.ai_analysis,
-        hasPhoto: ai.hasPhoto === true,
-        confidenceScore: row.confidence_score || 0,
-        suggestedAgency: ai.routingAgency || 'JKR / PBT',
-        urgency: ai.urgency || 'Medium',
-        originalText: ai.originalText,
-        translatedText: ai.userCorrection || ai.translatedText,
-        userIntendedMeaning: ai.userCorrection
-            ? `Dikemaskini Warga: "${ai.userCorrection}"`
-            : (ai.userIntendedMeaning || ai.riskAssessment),
-        feedbackGiven: ai.feedbackGiven,
-        detectedDialect: ai.detectedDialect,
-        locationName: ai.locationName ?? ai.nearestRoadType,
-    };
-}
+const categoryOf = (r: PublicReport) => CIVIC_CATEGORIES.find(c => c.id === r.category) ?? CIVIC_CATEGORIES[0];
+const titleOf = (r: FeedReport) => [r.own?.title ?? categoryOf(r).label, r.area_name].filter(Boolean).join(' @ ');
 
 // The fields this view reads from /api/suara/parse and /api/infra/vision
 interface ParseResult {
     intent?: string;
     category?: CivicCategory;
     suggestedAgency?: string;
-    urgency?: 'Low' | 'Medium' | 'High';
+    urgency?: Urgency;
     simplifiedTranslation?: string;
     userIntendedMeaning?: string;
     detectedDialect?: string;
-    confidenceScore?: number;
 }
 interface VisionResult {
     damageType?: string;
-    visualSeverity?: number;
+    visualSeverity?: number | null;
     description?: string;
     repairRecommendation?: string;
 }
 
-const SUBMIT_FAILED = 'Gagal menghantar aduan. Teks anda masih ada — cuba lagi.';
-
-async function fetchLocationNameFromCoords(lat: number, lng: number): Promise<string> {
-    try {
-        const res = await fetch(`/api/weather?lat=${lat}&lng=${lng}`, {
-            signal: AbortSignal.timeout(4000),
-        });
-        if (res.ok) {
-            const data = await res.json();
-            if (data.location && typeof data.location === 'string' && data.location.trim()) {
-                return data.location.trim();
-            }
-            if (data.state && typeof data.state === 'string' && data.state.trim()) {
-                return data.state.trim();
-            }
-        }
-    } catch (e) {
-        console.warn('Reverse geocode error:', e);
-    }
-    return `${lat.toFixed(4)}°, ${lng.toFixed(4)}°`;
-}
+interface GpsPlace { lat: number; lng: number; name: string | null }
 
 interface AduanViewProps {
     onNavigateToBencana?: () => void;
 }
+
+const NO_REPORTS: FeedReport[] = [];
+const PHOTO_FAILED = 'Gambar tidak dapat dibaca. Cuba gambar lain.';
 
 export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) {
     const { user, session } = useAuth();
@@ -220,7 +116,6 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
     const { t } = useLanguage();
     const { applyLocationPrecision, locationPrecision, playAlertSound } = useTheme();
     const [filter, setFilter] = useState<CivicCategory | 'all' | 'verified' | 'mine'>('all');
-    const [anomalies, setAnomalies] = useState<Anomaly[]>([]);
     const [activeMenuReportId, setActiveMenuReportId] = useState<string | null>(null);
     // UI state kept outside the list so it survives a refetch
     const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -235,7 +130,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
     const [selectedCategory, setSelectedCategory] = useState<CivicCategory>('jalan');
     const [hasManuallySelectedCategory, setHasManuallySelectedCategory] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);
-    const [userGpsLocation, setUserGpsLocation] = useState<{ lat: number; lng: number; label: string } | null>(null);
+    const [userGpsLocation, setUserGpsLocation] = useState<GpsPlace | null>(null);
     const [isGettingGps, setIsGettingGps] = useState(false);
     const [gpsErrorMessage, setGpsErrorMessage] = useState<string | null>(null);
     const gpsErrorTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -246,9 +141,9 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
     const showToast = useCallback((text: string, error = false) => {
         setToast({ text, error });
         if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
-        toastTimeoutRef.current = setTimeout(() => setToast(null), error ? 4000 : 2500);
+        toastTimeoutRef.current = setTimeout(() => setToast(null), error ? 8000 : 5000);
     }, []);
-    const [feedbackModalAnomaly, setFeedbackModalAnomaly] = useState<Anomaly | null>(null);
+    const [feedbackModalAnomaly, setFeedbackModalAnomaly] = useState<FeedReport | null>(null);
     const [feedbackCorrectText, setFeedbackCorrectText] = useState('');
     const [isSubmittingFeedback, setIsSubmittingFeedback] = useState(false);
 
@@ -287,15 +182,9 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
             navigator.geolocation.getCurrentPosition(
                 async (pos) => {
                     const adjusted = applyLocationPrecision(pos.coords.latitude, pos.coords.longitude);
-                    setUserGpsLocation({
-                        lat: adjusted.lat,
-                        lng: adjusted.lng,
-                        label: `${adjusted.lat.toFixed(4)}°, ${adjusted.lng.toFixed(4)}°`
-                    });
-                    const resolvedName = await fetchLocationNameFromCoords(adjusted.lat, adjusted.lng);
-                    if (resolvedName) {
-                        setUserGpsLocation(prev => prev ? { ...prev, label: resolvedName } : null);
-                    }
+                    setUserGpsLocation({ ...adjusted, name: null });
+                    const name = await fetchPlaceName(adjusted.lat, adjusted.lng);
+                    setUserGpsLocation(prev => prev ? { ...prev, name } : null);
                 },
                 () => {},
                 { enableHighAccuracy: locationPrecision === 'high', timeout: 5000 }
@@ -318,19 +207,13 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
         navigator.geolocation.getCurrentPosition(
             async (pos) => {
                 const adjusted = applyLocationPrecision(pos.coords.latitude, pos.coords.longitude);
-                setUserGpsLocation({
-                    lat: adjusted.lat,
-                    lng: adjusted.lng,
-                    label: `${adjusted.lat.toFixed(4)}°, ${adjusted.lng.toFixed(4)}°`
-                });
+                setUserGpsLocation({ ...adjusted, name: null });
                 setIsGettingGps(false);
                 setGpsErrorMessage(null);
                 playAlertSound('success');
 
-                const resolvedName = await fetchLocationNameFromCoords(adjusted.lat, adjusted.lng);
-                if (resolvedName) {
-                    setUserGpsLocation(prev => prev ? { ...prev, label: resolvedName } : null);
-                }
+                const name = await fetchPlaceName(adjusted.lat, adjusted.lng);
+                setUserGpsLocation(prev => prev ? { ...prev, name } : null);
             },
             (err) => {
                 console.warn('GPS location error:', err);
@@ -354,6 +237,13 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
         );
     };
 
+    const attachPhoto = (file: File) => fileToJpegDataUrl(file)
+        .then(dataUrl => {
+            setAttachedPhotoBase64(dataUrl);
+            playAlertSound('success');
+        })
+        .catch(() => showToast(PHOTO_FAILED, true));
+
     const handlePaste = (e: React.ClipboardEvent) => {
         const items = e.clipboardData?.items;
         if (!items) return;
@@ -361,7 +251,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
             if (items[i].type.indexOf('image') !== -1) {
                 const blob = items[i].getAsFile();
                 if (blob) {
-                    fileToJpegDataUrl(blob).then(setAttachedPhotoBase64).catch(() => {});
+                    attachPhoto(blob);
                     e.preventDefault();
                     break;
                 }
@@ -371,12 +261,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
 
     const handleAttachedPhotoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
-        if (file) {
-            fileToJpegDataUrl(file).then(dataUrl => {
-                setAttachedPhotoBase64(dataUrl);
-                try { playAlertSound('success'); } catch {}
-            }).catch(() => {});
-        }
+        if (file) attachPhoto(file);
         setIsMediaMenuOpen(false);
         e.target.value = '';
     };
@@ -427,6 +312,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
             try { playAlertSound('success'); } catch {}
         } catch (e) {
             console.warn('Live photo snap error:', e);
+            showToast(PHOTO_FAILED, true);
         }
         stopLiveCamera();
     };
@@ -458,7 +344,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
 
         const file = e.dataTransfer?.files?.[0];
         if (file && file.type.startsWith('image/')) {
-            fileToJpegDataUrl(file).then(setAttachedPhotoBase64).catch(() => {});
+            attachPhoto(file);
         }
     };
 
@@ -494,7 +380,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                 });
                 if (pos) {
                     const adjusted = applyLocationPrecision(pos.coords.latitude, pos.coords.longitude);
-                    loc = { lat: adjusted.lat, lng: adjusted.lng, label: await fetchLocationNameFromCoords(adjusted.lat, adjusted.lng) };
+                    loc = { ...adjusted, name: await fetchPlaceName(adjusted.lat, adjusted.lng) };
                     setUserGpsLocation(loc);
                 }
             }
@@ -516,9 +402,10 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                 return json;
             };
             const [parsed, vision] = await Promise.allSettled([
-                textToProcess ? postJson('/api/suara/parse', { inputText: textToProcess, targetLanguage: 'ms' }) : null,
+                textToProcess ? postJson('/api/suara/parse', { inputText: textToProcess }) : null,
                 photoToProcess ? postJson('/api/infra/vision', { imageBase64: photoToProcess.split(',')[1] || photoToProcess }) : null,
             ]);
+            const aiFailed = parsed.status === 'rejected' || vision.status === 'rejected';
             if (parsed.status === 'rejected') console.warn('Aduan AI parse notice:', parsed.reason);
             if (vision.status === 'rejected') console.warn('Aduan AI vision notice:', vision.reason);
             const resData: ParseResult | null = parsed.status === 'fulfilled' ? parsed.value?.data ?? null : null;
@@ -528,104 +415,69 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                 ? selectedCategory
                 : (resData?.category || detectCategoryFromText(textToProcess));
             const catConfig = CIVIC_CATEGORIES.find(c => c.id === reportCategory);
-            const intent = resData?.intent || visionAnalysis?.damageType || `Aduan ${catConfig?.label || 'Sivik'}`;
-            const locName = loc.label;
-            const translation = resData?.simplifiedTranslation || textToProcess || visionAnalysis?.damageType || `Aduan ${catConfig?.label || 'Sivik'}`;
+            // Health threats are always urgent, whatever the AI says
+            const isHealthThreat = /(denggi|dengue|aedes|wabak|rabies|vektor|fogging)/i.test(textToProcess);
+            const severity = visionAnalysis?.visualSeverity ?? null;
 
-            // Public health, vector threats, & dengue are ALWAYS High urgency!
-            const isVectorOrHealth = /(denggi|dengue|aedes|wabak|rabies|vektor|fogging)/i.test(textToProcess);
-            const urgency: 'Low' | 'Medium' | 'High' = isVectorOrHealth
-                ? 'High'
-                : (resData?.urgency || ((visionAnalysis?.visualSeverity ?? 0) >= 4 ? 'High' : detectUrgencyFromText(textToProcess)));
-
-            const effectiveAgency = resData?.suggestedAgency || (isVectorOrHealth ? 'Pejabat Kesihatan Daerah (PKD) / KKM' : catConfig?.suggestedAgency || 'PBT');
-
-            const aiAnalysis: StoredAiAnalysis = {
-                severityScore: visionAnalysis?.visualSeverity || (urgency === 'High' ? 4 : urgency === 'Medium' ? 3 : 2),
-                severityLabel: visionAnalysis?.damageType || `Aduan ${catConfig?.label}`,
-                damageType: visionAnalysis?.damageType || intent,
-                estimatedWidth: '—',
-                estimatedDepth: '—',
-                repairMethod: visionAnalysis?.repairRecommendation || (isVectorOrHealth ? 'Pemeriksaan Tapak & Semburan Fogging' : 'Penilaian & Tindakan PBT'),
-                repairCostMYR: 'Mengikut Skop Kerosakan',
-                priorityScore: isVectorOrHealth ? 95 : urgency === 'High' ? 88 : urgency === 'Medium' ? 68 : 48,
-                riskAssessment: visionAnalysis?.description || resData?.userIntendedMeaning || '',
-                nearestRoadType: locName,
-                recommendedAction: visionAnalysis?.repairRecommendation || (isVectorOrHealth ? 'Kawalan Vektor & Hapus Tempat Pembiakan' : 'Penugasan Skuad Tindakan Tapak'),
-                routingAgency: effectiveAgency,
-                originalText: textToProcess || `Aduan bergambar (${catConfig?.label})`,
-                translatedText: translation,
-                // Only what the AI actually returned; undefined keys are dropped from the JSON
-                userIntendedMeaning: resData?.userIntendedMeaning || undefined,
-                detectedDialect: resData?.detectedDialect || undefined,
-                urgency,
+            await sendReport(supabase, {
+                source: 'form',
                 category: reportCategory,
-                locationName: locName,
-                hasPhoto: !!photoToProcess,
-            };
-
-            // Insert first, show after: the report appears only once the DB has it
-            const { data, error } = await supabase.from('nadi_infra_reports').insert({
-                user_id: user.id,
-                lat: String(loc.lat),
-                lng: String(loc.lng),
-                z_dropped: 0,
-                confidence_score: typeof resData?.confidenceScore === 'number' ? resData.confidenceScore : 0,
-                device_fingerprint: getDeviceFingerprint(),
-                status: 'pending',
-                title: `${intent} @ ${locName}`,
-                ai_analysis: aiAnalysis,
-                photo_url: photoToProcess ?? null,
-            }).select(INFRA_FEED_COLUMNS).single();
-            if (error || !data) {
-                console.error('[AduanView] report insert failed:', error?.message);
-                showToast(SUBMIT_FAILED, true);
-                return;
-            }
-
-            const row = data as InfraReportRow;
-            setAnomalies(prev => [rowToAnomaly(row), ...prev.filter(x => x.id !== row.id)]);
-            if (photoToProcess) setPhotos(prev => ({ ...prev, [row.id]: photoToProcess }));
+                lat: loc.lat,
+                lng: loc.lng,
+                area_name: loc.name?.slice(0, 150) ?? null,
+                title: resData?.intent || visionAnalysis?.damageType || `Aduan ${catConfig?.label ?? 'Sivik'}`,
+                original_text: textToProcess || null,
+                photo: photoToProcess,
+                severity,
+                urgency: isHealthThreat ? 'high' : resData?.urgency ?? (severity !== null && severity >= 4 ? 'high' : detectUrgencyFromText(textToProcess)),
+                agency: resData?.suggestedAgency || (isHealthThreat ? 'Pejabat Kesihatan Daerah (PKD) / KKM' : catConfig?.suggestedAgency) || null,
+                // Only what the AI really answered; missing keys are dropped from the JSON
+                ai_analysis: {
+                    meaning: resData?.userIntendedMeaning,
+                    translation: resData?.simplifiedTranslation,
+                    dialect: resData?.detectedDialect,
+                    damage: visionAnalysis?.damageType,
+                    photo_description: visionAnalysis?.description,
+                    repair_advice: visionAnalysis?.repairRecommendation,
+                    has_photo: Boolean(photoToProcess),
+                },
+            });
+            await reloadReports();
             setManualDescription('');
             setAttachedPhotoBase64(null);
             setHasManuallySelectedCategory(false);
-            showToast('Aduan dihantar.');
+            showToast(`Aduan disimpan di NADI.${aiFailed ? ' AI tidak menjawab, jadi tiada rumusan.' : ''} Untuk hantar kepada agensi, guna Export PDF.`);
         } catch (err) {
-            console.error('[AduanView] report submit failed:', err);
-            showToast(SUBMIT_FAILED, true);
+            showToast(`Aduan tidak dihantar. ${messageOf(err)} Teks anda masih ada.`, true);
         } finally {
             setIsSubmitting(false);
         }
     };
 
-    const filteredAnomalies = useMemo(() => {
-        return anomalies.filter(a => {
-            if (filter === 'verified') return isConfirmed(a.status);
-            if (filter === 'mine') return a.userId === userId;
-            if (filter === 'all') return true;
-            return a.category === filter;
-        });
-    }, [anomalies, filter, userId]);
+    // Reports hold private columns, so they are not in Realtime: ask again every minute instead
+    const { data: reports = NO_REPORTS, error: reportsError, isLoading: reportsLoading, mutate: reloadReports } = useSWR(
+        userId ? ['reports', userId] : null,
+        async (): Promise<FeedReport[]> => {
+            const [everyone, mine] = await Promise.all([
+                listPublicReports(supabase, ['pending', 'verified', 'resolved']),
+                listMyReports(supabase),
+            ]);
+            const own = new Set(mine.map(r => r.id));
+            return [...mine.map(r => ({ ...r, own: r })), ...everyone.filter(r => !own.has(r.id)).map(r => ({ ...r, own: null }))]
+                .sort((a, b) => b.created_at.localeCompare(a.created_at));
+        },
+        { refreshInterval: 60_000 },
+    );
 
-    const totalReports = anomalies.length;
-    const totalVerified = anomalies.filter(a => isConfirmed(a.status)).length;
-    const totalResolved = anomalies.filter(a => a.status === 'resolved').length;
+    const filteredReports = useMemo(() => reports.filter(r => {
+        if (filter === 'verified') return isConfirmed(r.status);
+        if (filter === 'mine') return r.own !== null;
+        return filter === 'all' || r.category === filter;
+    }), [reports, filter]);
 
-    const loadReports = useCallback(async () => {
-        if (!userId) return;
-        // Everyone's open reports, plus the signed-in user's own rejected ones
-        const { data, error } = await supabase.from('nadi_infra_reports')
-            .select(INFRA_FEED_COLUMNS)
-            .or(`status.neq.rejected,user_id.eq.${userId}`)
-            .order('created_at', { ascending: false })
-            .limit(100);
-        if (error) {
-            console.error('[AduanView] feed load failed:', error.message);
-            showToast('Gagal memuatkan senarai aduan.', true);
-            return;
-        }
-        setAnomalies((data as InfraReportRow[]).map(rowToAnomaly));
-    }, [supabase, userId, showToast]);
+    const totalReports = reports.length;
+    const totalVerified = reports.filter(r => isConfirmed(r.status)).length;
+    const totalResolved = reports.filter(r => r.status === 'resolved').length;
 
     // Per-user record of which reports this user already rated; nothing else about feedback is kept locally
     const markFeedback = (reportId: string, value: 'up' | 'down') => {
@@ -651,54 +503,27 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
         const correction = feedbackCorrectText.trim();
         setIsSubmittingFeedback(true);
         try {
-            // Owners may write ai_analysis on their own rows; anyone else's correction only goes to the officer review queue
-            if (a.userId === userId) {
-                // RLS rejections return no error, just 0 rows, so confirm via the returned rows.
-                const { data, error } = await supabase.from('nadi_infra_reports')
-                    .update({ ai_analysis: { ...a.aiAnalysis, userCorrection: correction, riskAssessment: `Dikemaskini Warga: "${correction}"` } })
-                    .eq('id', a.id)
-                    .select('id');
-                if (error || !data?.length) {
-                    console.error('[AduanView] correction update failed:', error ?? 'ditolak oleh RLS');
-                    showToast('Gagal menyimpan pembetulan. Cuba lagi.', true);
-                    return;
-                }
-                loadReports();
-            }
-
-            // Owners already saved the correction above; for anyone else this POST is the only record, so its failure must show
-            let feedbackError: string | null = null;
-            try {
-                const res = await fetch('/api/dialect/feedback', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', ...(session?.access_token ? { 'Authorization': `Bearer ${session.access_token}` } : {}) },
-                    body: JSON.stringify({
-                        dialectText: a.originalText || a.title || '',
-                        correctMeaning: correction,
-                        region: a.detectedDialect,
-                        rawVoice: a.originalText || '',
-                        reportId: a.id,
-                        isPositive: false
-                    })
-                });
-                if (!res.ok) {
-                    const json = await res.json().catch(() => ({}));
-                    feedbackError = json.error || 'Gagal menghantar pembetulan. Cuba lagi.';
-                }
-            } catch (err) {
-                console.warn('Feedback submit error:', err);
-                feedbackError = 'Gagal menghantar pembetulan. Cuba lagi.';
-            }
-            if (feedbackError && a.userId !== userId) {
-                showToast(feedbackError, true);
-                return;
-            }
-
+            await correctReport(supabase, a.id, correction);
+            reloadReports();
+            if (a.own?.original_text) await suggestMeaning(supabase, a.own.original_text, correction, a.own.ai_analysis?.dialect);
             markFeedback(a.id, 'down');
             closeModal();
-            showToast('Terima kasih. Pembetulan akan disemak pegawai.');
+            showToast('Terima kasih. Pembetulan akan disemak pegawai NADI.');
+        } catch (e) {
+            showToast(`Pembetulan tidak lengkap dihantar. ${messageOf(e)}`, true);
         } finally {
             setIsSubmittingFeedback(false);
+        }
+    };
+
+    const confirmMeaning = async (own: FullReport) => {
+        try {
+            if (own.original_text && own.ai_analysis?.translation) {
+                await suggestMeaning(supabase, own.original_text, own.ai_analysis.translation, own.ai_analysis.dialect);
+            }
+            markFeedback(own.id, 'up');
+        } catch (e) {
+            showToast(`Maklum balas tidak dihantar. ${messageOf(e)}`, true);
         }
     };
 
@@ -711,15 +536,6 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
         } catch {}
     }, []);
 
-    useEffect(() => {
-        loadReports();
-        // Any insert, officer status change or delete: refetch (same pattern as CivicHeatMap)
-        const channel = supabase.channel('infra_reports')
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'nadi_infra_reports' }, () => { loadReports(); })
-            .subscribe();
-        return () => { supabase.removeChannel(channel); };
-    }, [supabase, loadReports]);
-
     // The background detector attaches a dashcam frame to each pothole it files while the dashcam is on
     useEffect(() => {
         const providerRef = detector.snapshotProviderRef;
@@ -727,16 +543,16 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
         return () => { providerRef.current = null; };
     }, [detector.snapshotProviderRef, dashcam.isDashcamEnabled, dashcam.captureFrame]);
 
-    const toggleExpanded = async (a: Anomaly) => {
-        const opening = expandedId !== a.id;
-        setExpandedId(opening ? a.id : null);
-        if (!opening || !a.hasPhoto || a.id in photos) return;
-        const { data, error } = await supabase.from('nadi_infra_reports').select('photo_url').eq('id', a.id).single();
-        if (error) {
-            console.warn('[AduanView] photo load failed:', error.message);
-            return;
+    const toggleExpanded = async (r: FullReport) => {
+        const opening = expandedId !== r.id;
+        setExpandedId(opening ? r.id : null);
+        if (!opening || !r.ai_analysis?.has_photo || r.id in photos) return;
+        try {
+            const photo = await getMyReportPhoto(supabase, r.id);
+            setPhotos(prev => ({ ...prev, [r.id]: photo ?? '' }));
+        } catch (e) {
+            showToast(`Gambar tidak dapat dimuatkan. ${messageOf(e)}`, true);
         }
-        setPhotos(prev => ({ ...prev, [a.id]: (data as { photo_url: string | null }).photo_url ?? '' }));
     };
 
     const handleToggleDashcam = async () => {
@@ -748,50 +564,43 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
         }
     };
 
-    const reportSummary = (a: Anomaly) => {
-        const issueTitle = a.title || a.aiAnalysis?.damageType || 'Aduan Warga';
-        const coords = `${a.lat.toFixed(5)}°, ${a.lng.toFixed(5)}°`;
-        const loc = a.locationName ? `${a.locationName} (${coords})` : coords;
-        const quote = a.originalText ? `"${a.originalText}"` : (a.translatedText ? `"${a.translatedText}"` : '');
-        return `🚨 Aduan NADI: ${issueTitle}\n📍 Lokasi: ${loc}\n💬 Keterangan: ${quote}\n⚠️ Status: ${STATUS_LABEL[a.status]}`;
-    };
+    // Shared text goes to other people, so it has only what the public list shows
+    const reportSummary = (r: FeedReport) => [
+        `Aduan NADI: ${categoryOf(r).label}`,
+        `Kawasan: ${r.area_name ?? `sekitar ${r.lat_approx}°, ${r.lng_approx}°`}`,
+        `Status: ${STATUS_LABEL[r.status]}`,
+        `Tiket: ${ticketNumber(r)}`,
+    ].join('\n');
 
-    const handleCopyReport = async (a: Anomaly, text = reportSummary(a)) => {
+    const handleCopyReport = async (r: FeedReport) => {
         try {
-            await navigator.clipboard.writeText(text);
+            await navigator.clipboard.writeText(`${reportSummary(r)}\n${window.location.origin}/verify/${r.id}`);
             showToast('Butiran aduan berjaya disalin ke papan keratan!');
-        } catch {}
+        } catch {
+            showToast('Butiran tidak dapat disalin.', true);
+        }
     };
 
-    const handleShareReport = async (a: Anomaly) => {
-        const shareText = `${reportSummary(a)} (ID: #${a.id.slice(-6)})\n\nLayari NADI Civic OS untuk tindakan lanjut.`;
-
-        if (typeof navigator !== 'undefined' && navigator.share) {
+    const handleShareReport = async (r: FeedReport) => {
+        if (navigator.share) {
             try {
-                await navigator.share({
-                    title: `Aduan: ${a.title || a.aiAnalysis?.damageType || 'Aduan Warga'}`,
-                    text: shareText,
-                    url: `${window.location.origin}/verify/${a.id}?hash=${generatePayloadHash({ id: a.id, createdAt: a.createdAt })}`
-                });
+                await navigator.share({ title: 'Aduan NADI', text: reportSummary(r), url: `${window.location.origin}/verify/${r.id}` });
                 return;
-            } catch {
-                // User cancelled or aborted native share sheet
+            } catch (e) {
+                if (e instanceof Error && e.name === 'AbortError') return; // the user closed the share sheet
             }
         }
-
-        handleCopyReport(a, shareText);
+        handleCopyReport(r);
     };
 
-    const handleDeleteReport = async (a: Anomaly) => {
-        // RLS rejections return no error, just 0 rows, so confirm via the returned rows.
-        const { data, error } = await supabase.from('nadi_infra_reports').delete().eq('id', a.id).select('id');
-        if (error || !data?.length) {
-            console.error('Gagal memadam aduan:', error ?? 'ditolak oleh RLS');
-            showToast('Gagal memadam aduan — tiada kebenaran atau ralat rangkaian.', true);
-            return;
+    const handleDeleteReport = async (r: FeedReport) => {
+        try {
+            await deleteReport(supabase, r.id);
+            showToast('Aduan sudah dipadam.');
+        } catch (e) {
+            showToast(`Aduan tidak dipadam. ${messageOf(e)}`, true);
         }
-        setAnomalies(prev => prev.filter(item => item.id !== a.id));
-        showToast('Rekod aduan telah berjaya dipadam!');
+        reloadReports();
     };
 
     const [mounted, setMounted] = useState(false);
@@ -1092,7 +901,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                                     ? 'bg-red-500/10 border-red-500/30 text-red-300'
                                     : 'bg-zinc-900/90 border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-700'
                             }`}
-                            title={userGpsLocation ? `Lokasi dikesan: ${userGpsLocation.label} (${userGpsLocation.lat}°, ${userGpsLocation.lng}°)` : "Kesan Lokasi GPS Peranti"}
+                            title={userGpsLocation ? `Lokasi dikesan: ${userGpsLocation.name ?? ''} (${userGpsLocation.lat}°, ${userGpsLocation.lng}°)` : "Kesan Lokasi GPS Peranti"}
                         >
                             {isGettingGps ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400" />
@@ -1103,7 +912,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                             )}
                             <span className="truncate max-w-[190px] sm:max-w-[280px]">
                                 {userGpsLocation 
-                                    ? `📍 ${userGpsLocation.label}` 
+                                    ? `📍 ${userGpsLocation.name ?? `${userGpsLocation.lat.toFixed(4)}°, ${userGpsLocation.lng.toFixed(4)}°`}` 
                                     : isGettingGps 
                                     ? 'Mengesan GPS...' 
                                     : 'Guna Lokasi Saya!'}
@@ -1244,7 +1053,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                         <div className="w-2.5 h-2.5 rounded-full bg-blue-500 shadow-[0_0_8px_rgba(59,130,246,0.5)]" />
                         <div>
                             <span className="text-[9px] uppercase font-bold tracking-widest text-zinc-400 block mb-0.5">
-                                Aduan Diterima
+                                Dalam Senarai
                             </span>
                             <span className="text-xl font-bold text-white font-mono">{totalReports}</span>
                         </div>
@@ -1256,7 +1065,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                         <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)]" />
                         <div>
                             <span className="text-[9px] uppercase font-bold tracking-widest text-emerald-400 block mb-0.5">
-                                Disahkan Pegawai
+                                Disemak Pegawai NADI
                             </span>
                             <span className="text-xl font-bold text-emerald-400 font-mono">{totalVerified}</span>
                         </div>
@@ -1268,7 +1077,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                         <div className="w-2.5 h-2.5 rounded-full bg-[#C5A367] shadow-[0_0_8px_rgba(197,163,103,0.5)]" />
                         <div>
                             <span className="text-[9px] uppercase font-bold tracking-widest text-[#C5A367] block mb-0.5">
-                                Selesai & Tindakan
+                                Selesai
                             </span>
                             <span className="text-xl font-bold text-[#C5A367] font-mono">{totalResolved}</span>
                         </div>
@@ -1353,7 +1162,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                                     : 'bg-zinc-950/80 border-zinc-800/80 text-zinc-400 hover:text-zinc-200'
                             }`}
                         >
-                            ✓ DISAHKAN
+                            ✓ DISEMAK
                         </button>
                         <button
                             onClick={() => setFilter('mine')}
@@ -1372,11 +1181,18 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                 {/* 5. ANOMALY CARDS FEED                                             */}
                 {/* ================================================================= */}
                 <div className="space-y-4">
+                    {reportsError && reports.length > 0 && (
+                        <p role="alert" className="text-xs rounded-xl p-3 border border-red-500/40 bg-red-500/10 text-[color:var(--text-primary)]">
+                            Senarai ini mungkin sudah lama. {messageOf(reportsError)}
+                        </p>
+                    )}
                     <AnimatePresence>
-                        {filteredAnomalies.map((a, i) => {
-                            const catConfig = CIVIC_CATEGORIES.find(c => c.id === a.category) || CIVIC_CATEGORIES[0];
+                        {filteredReports.map((a, i) => {
+                            const catConfig = categoryOf(a);
+                            const own = a.own;
+                            const ai = own?.ai_analysis;
                             const expanded = expandedId === a.id;
-                            const feedbackGiven = feedback[a.id] ?? a.feedbackGiven;
+                            const feedbackGiven = feedback[a.id];
 
                             return (
                                 <motion.div
@@ -1409,21 +1225,17 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                                                     </span>
                                                     <span className="text-[9px] font-mono text-zinc-400 font-bold bg-zinc-900 px-2 py-0.5 rounded-md border border-zinc-800 flex items-center gap-1">
                                                         <Building2 className="w-2.5 h-2.5 text-[#C5A367]" />
-                                                        Agensi: {a.suggestedAgency || a.aiAnalysis?.routingAgency || catConfig.suggestedAgency}
+                                                        Agensi berkaitan: {a.agency || catConfig.suggestedAgency}
                                                     </span>
                                                     <span className="text-[10px] font-mono text-zinc-300 font-medium bg-zinc-900/90 px-2.5 py-0.5 rounded-md border border-zinc-800 flex items-center gap-1.5 shadow-sm">
                                                         <Clock className="w-3 h-3 text-[#C5A367]" />
-                                                        <span className="font-semibold text-white">{formatReportRelative(a.createdAt || a.time, true, 'Baru sahaja')}</span>
-                                                        {a.createdAt && (
-                                                            <>
-                                                                <span className="text-zinc-600">•</span>
-                                                                <span className="text-zinc-400">{formatReportExact(a.createdAt, true)}</span>
-                                                            </>
-                                                        )}
+                                                        <span className="font-semibold text-white">{formatReportRelative(a.created_at)}</span>
+                                                        <span className="text-zinc-600">•</span>
+                                                                <span className="text-zinc-400">{formatReportExact(a.created_at)}</span>
                                                     </span>
                                                 </div>
                                                 <h4 className="font-sans text-base font-bold text-white leading-snug mt-1">
-                                                    {a.title || (a.aiAnalysis?.damageType ? `${a.aiAnalysis.damageType} @ ${a.locationName || 'Lokasi Kejadian'}` : `Laporan @ ${typeof a.lat === 'number' ? a.lat.toFixed(4) : a.lat}°, ${typeof a.lng === 'number' ? a.lng.toFixed(4) : a.lng}°`)}
+                                                    {titleOf(a)}
                                                 </h4>
                                             </div>
                                         </div>
@@ -1442,7 +1254,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
 
                                     {/* Metadata Badges */}
                                     <div className="flex flex-wrap gap-2">
-                                        {a.hasPhoto ? (
+                                        {!own ? null : ai?.has_photo ? (
                                             <span className="text-[9px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-lg border bg-blue-500/10 border-blue-500/20 text-blue-400 flex items-center gap-1">
                                                 <ImageIcon className="w-3 h-3" /> Bukti Bergambar
                                             </span>
@@ -1454,31 +1266,25 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
 
                                         {a.urgency && (
                                             <span className={`text-[9px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-lg border ${
-                                                a.urgency === 'High'
+                                                a.urgency === 'high'
                                                     ? 'bg-red-500/20 border-red-500/30 text-red-400'
-                                                    : a.urgency === 'Medium'
+                                                    : a.urgency === 'medium'
                                                     ? 'bg-amber-500/20 border-amber-500/30 text-amber-400'
                                                     : 'bg-emerald-500/20 border-emerald-500/30 text-emerald-400'
                                             }`}>
-                                                Keutamaan: {a.urgency === 'High' ? 'Tinggi' : a.urgency === 'Medium' ? 'Sederhana' : 'Biasa'}
+                                                Keutamaan: {URGENCY_LABEL[a.urgency]}
                                             </span>
                                         )}
 
-                                        {a.confidenceScore != null && a.confidenceScore > 0 && (
-                                            <span className="text-[9px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-lg border bg-emerald-500/10 text-emerald-400 border-emerald-500/20">
-                                                <Shield className="w-3 h-3 inline mr-1" />Keyakinan AI {a.confidenceScore}%
-                                            </span>
-                                        )}
-
-                                        {a.detectedDialect && a.detectedDialect !== 'standard' && a.detectedDialect !== 'unknown' && (
+                                        {ai?.dialect && ai.dialect !== 'standard' && ai.dialect !== 'unknown' && (
                                             <span className="text-[9px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-lg bg-purple-500/10 text-purple-300 border border-purple-500/20">
-                                                Dialek {a.detectedDialect}
+                                                Dialek {ai.dialect}
                                             </span>
                                         )}
                                     </div>
 
                                     {/* Speech & Dialect Card Area */}
-                                    {a.originalText && (
+                                    {own?.original_text && (
                                         <div className="p-4 rounded-2xl bg-[#060609] border border-zinc-800/70 space-y-3 shadow-inner">
                                             <div>
                                                 <div className="flex items-center justify-between mb-1">
@@ -1486,7 +1292,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                                                         💬 Keterangan Warga
                                                     </span>
                                                     <button
-                                                        onClick={() => speakDialect(a.userIntendedMeaning || a.originalText || '')}
+                                                        onClick={() => speakDialect(own.user_correction || ai?.meaning || own.original_text || '')}
                                                         className="flex items-center gap-1 text-[9px] font-bold text-amber-400 hover:text-amber-300 transition-colors bg-amber-500/10 px-2 py-0.5 rounded-md border border-amber-500/20 active:scale-95"
                                                         title="Sintesis Suara AI"
                                                     >
@@ -1494,23 +1300,23 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                                                     </button>
                                                 </div>
                                                 <p className="text-xs sm:text-sm text-zinc-200 font-medium italic bg-zinc-900/70 p-3 rounded-xl border border-zinc-800/60">
-                                                    &quot;{a.originalText}&quot;
+                                                    &quot;{own.original_text}&quot;
                                                 </p>
                                             </div>
 
-                                            {a.userIntendedMeaning && (
+                                            {(own.user_correction || ai?.meaning) && (
                                                 <div className="pt-2 border-t border-zinc-800/80">
                                                     <span className="text-[9px] font-bold uppercase tracking-widest text-amber-400 flex items-center gap-1 mb-1">
-                                                        <Sparkles className="w-3.5 h-3.5 text-amber-400" /> Rumusan / Maksud AI (NLP)
+                                                        <Sparkles className="w-3.5 h-3.5 text-amber-400" /> {own.user_correction ? 'Pembetulan Anda' : 'Maksud Menurut AI'}
                                                     </span>
                                                     <p className="text-xs text-amber-200/90 font-medium leading-relaxed bg-amber-500/5 p-2.5 rounded-xl border border-amber-500/20">
-                                                        {a.userIntendedMeaning}
+                                                        {own.user_correction || ai?.meaning}
                                                     </p>
                                                 </div>
                                             )}
 
                                             {/* Dialect Feedback Loop */}
-                                            <div className="pt-3 border-t border-zinc-800/80 flex items-center justify-between flex-wrap gap-2">
+                                            {ai?.meaning && <div className="pt-3 border-t border-zinc-800/80 flex items-center justify-between flex-wrap gap-2">
                                                 <span className="text-[9px] font-bold uppercase tracking-widest text-zinc-400">
                                                     Adakah Terjemahan AI Tepat?
                                                 </span>
@@ -1526,22 +1332,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                                                     ) : (
                                                         <>
                                                             <button
-                                                                onClick={async () => {
-                                                                    markFeedback(a.id, 'up');
-                                                                    try {
-                                                                        await fetch('/api/dialect/feedback', {
-                                                                            method: 'POST',
-                                                                            headers: { 'Content-Type': 'application/json', ...(session?.access_token ? { 'Authorization': `Bearer ${session.access_token}` } : {}) },
-                                                                            body: JSON.stringify({
-                                                                                dialectText: a.originalText || a.title || '',
-                                                                                correctMeaning: a.translatedText || '',
-                                                                                region: a.detectedDialect,
-                                                                                reportId: a.id,
-                                                                                isPositive: true
-                                                                            })
-                                                                        });
-                                                                    } catch {}
-                                                                }}
+                                                                onClick={() => confirmMeaning(own)}
                                                                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-[10px] font-bold uppercase active:scale-95 hover:bg-emerald-500/20"
                                                             >
                                                                 👍 Tepat
@@ -1549,7 +1340,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                                                             <button
                                                                 onClick={() => {
                                                                     setFeedbackModalAnomaly(a);
-                                                                    setFeedbackCorrectText(a.translatedText || a.originalText || '');
+                                                                    setFeedbackCorrectText(ai.translation || own.original_text || '');
                                                                 }}
                                                                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400 text-[10px] font-bold uppercase active:scale-95 hover:bg-amber-500/20"
                                                             >
@@ -1558,7 +1349,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                                                         </>
                                                     )}
                                                 </div>
-                                            </div>
+                                            </div>}
                                         </div>
                                     )}
 
@@ -1598,17 +1389,17 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                                                             }}
                                                         />
                                                         <div className="absolute left-0 bottom-full mb-2 w-48 bg-[#121217] border border-zinc-800 rounded-2xl shadow-2xl p-1.5 z-50 text-left animate-in fade-in slide-in-from-bottom-2 duration-150">
-                                                            <button
+                                                            {own && <button
                                                                 onClick={(e) => {
                                                                     e.stopPropagation();
-                                                                    generateAduanPdf(a);
+                                                                    if (!generateAduanPdf(own)) showToast('Pelayar menyekat tetingkap PDF. Benarkan pop-up dan cuba lagi.', true);
                                                                     setActiveMenuReportId(null);
                                                                 }}
                                                                 className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-zinc-300 hover:text-white hover:bg-zinc-800/80 rounded-xl transition-colors"
                                                             >
                                                                 <FileText className="w-3.5 h-3.5 text-purple-400" />
-                                                                <span>Export PDF (PBT)</span>
-                                                            </button>
+                                                                <span>Export PDF</span>
+                                                            </button>}
                                                             <button
                                                                 onClick={(e) => {
                                                                     e.stopPropagation();
@@ -1620,7 +1411,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                                                                 <Copy className="w-3.5 h-3.5 text-emerald-400" />
                                                                 <span>Salin Butiran</span>
                                                             </button>
-                                                            {a.userId === userId && (
+                                                            {own && (
                                                                 <button
                                                                     onClick={(e) => {
                                                                         e.stopPropagation();
@@ -1639,9 +1430,9 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                                             </div>
                                         </div>
 
-                                        {a.aiAnalysis && (
+                                        {own && ai && (
                                             <button
-                                                onClick={() => toggleExpanded(a)}
+                                                onClick={() => toggleExpanded(own)}
                                                 className="p-2 text-zinc-400 hover:text-white transition-colors"
                                                 title={expanded ? 'Tutup Perincian' : 'Buka Perincian'}
                                                 aria-label={expanded ? 'Tutup Perincian' : 'Buka Perincian'}
@@ -1653,7 +1444,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
 
                                     {/* AI Analysis Dropdown */}
                                     <AnimatePresence>
-                                        {a.aiAnalysis && expanded && (
+                                        {ai && expanded && (
                                             <motion.div
                                                 initial={{ height: 0, opacity: 0 }}
                                                 animate={{ height: 'auto', opacity: 1 }}
@@ -1667,26 +1458,21 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                                                         </div>
                                                     )}
                                                     <div className="flex flex-wrap gap-2">
-                                                        {(a.aiAnalysis.severityScore ?? 0) > 0 && (
+                                                        {a.severity !== null && (
                                                             <span className="text-[10px] font-bold uppercase tracking-widest px-3 py-1.5 rounded-lg border bg-amber-500/10 text-amber-400 border-amber-500/20">
-                                                                {a.aiAnalysis.severityLabel || a.aiAnalysis.damageType} (Tahap {a.aiAnalysis.severityScore}/5)
+                                                                {ai.damage ?? 'Kerosakan'} (Tahap {a.severity}/5, anggaran AI)
                                                             </span>
                                                         )}
-                                                        {a.aiAnalysis.routingAgency && (
-                                                            <span className="text-[10px] font-bold uppercase tracking-widest px-3 py-1.5 rounded-lg border bg-blue-500/10 border-blue-500/20 text-blue-300 flex items-center gap-1">
-                                                                <Building2 className="w-3 h-3" /> Agensi: {a.aiAnalysis.routingAgency}
-                                                            </span>
-                                                        )}
-                                                        {a.aiAnalysis.recommendedAction && (
+                                                        {ai.repair_advice && (
                                                             <span className="text-[10px] font-bold uppercase tracking-widest px-3 py-1.5 rounded-lg border bg-zinc-800/50 border-zinc-700 text-zinc-300">
-                                                                {a.aiAnalysis.recommendedAction}
+                                                                Cadangan AI: {ai.repair_advice}
                                                             </span>
                                                         )}
                                                     </div>
 
-                                                    {a.aiAnalysis.riskAssessment && (
+                                                    {ai.photo_description && (
                                                         <p className="text-xs text-zinc-300 font-medium leading-relaxed bg-[#0A0A0C] rounded-xl p-3 border border-zinc-800/50">
-                                                            <span className="text-zinc-100 font-bold">Analisis Risiko: </span>{a.aiAnalysis.riskAssessment}
+                                                            <span className="text-zinc-100 font-bold">Apa yang AI nampak: </span>{ai.photo_description}
                                                         </p>
                                                     )}
                                                 </div>
@@ -1701,7 +1487,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                     {/* ============================================================= */}
                     {/* 6. REFINED EMPTY STATE                                        */}
                     {/* ============================================================= */}
-                    {filteredAnomalies.length === 0 && (
+                    {filteredReports.length === 0 && (
                         <motion.div
                             initial={{ opacity: 0, y: 15 }}
                             animate={{ opacity: 1, y: 0 }}
@@ -1712,11 +1498,11 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                             </div>
 
                             <h4 className="font-sans text-lg font-bold text-white tracking-tight">
-                                Jom Bantu Jaga Kawasan Kita!
+                                {reportsError ? 'Senarai aduan tidak dapat dimuatkan' : reportsLoading ? 'Memuatkan aduan...' : 'Jom Bantu Jaga Kawasan Kita!'}
                             </h4>
 
                             <p className="text-xs text-zinc-400 max-w-md mx-auto leading-relaxed font-medium">
-                                Belum ada aduan bagi kategori ini. Taip atau rakam suara anda di ruangan atas untuk menyalurkan aduan pertama kawasan anda kepada pihak berkuasa.
+                                {reportsError ? messageOf(reportsError) : reportsLoading ? '' : 'Belum ada aduan bagi kategori ini. Taip atau rakam suara anda di ruangan atas.'}
                             </p>
                         </motion.div>
                     )}
@@ -1780,12 +1566,12 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                                 </div>
 
                                 <p className="text-xs text-zinc-400 mb-3">
-                                    Adakah terjemahan AI kurang tepat? Masukkan maksud sebenar untuk melatih enjin dialek NADI:
+                                    Adakah terjemahan AI kurang tepat? Masukkan maksud sebenar. Pegawai NADI menyemaknya sebelum AI menggunakannya:
                                 </p>
 
                                 <div className="bg-zinc-950 p-3 rounded-xl border border-zinc-800 mb-3 space-y-1">
-                                    <span className="text-[9px] text-zinc-500 font-bold uppercase block">Ayat Asal Warga ({feedbackModalAnomaly.detectedDialect || 'Kelantan'}):</span>
-                                    <span className="text-xs text-emerald-400 font-medium">&quot;{feedbackModalAnomaly.originalText || feedbackModalAnomaly.title}&quot;</span>
+                                    <span className="text-[9px] text-zinc-500 font-bold uppercase block">Ayat Asal:</span>
+                                    <span className="text-xs text-emerald-400 font-medium">&quot;{feedbackModalAnomaly.own?.original_text}&quot;</span>
                                 </div>
 
                                 <div className="space-y-1 mb-4">
@@ -1811,7 +1597,7 @@ export default function AduanView({ onNavigateToBencana }: AduanViewProps = {}) 
                                             </>
                                         ) : (
                                             <>
-                                                <Send className="w-3.5 h-3.5" /> Hantar Terjemahan & Ajar AI
+                                                <Send className="w-3.5 h-3.5" /> Hantar Pembetulan
                                             </>
                                         )}
                                     </button>

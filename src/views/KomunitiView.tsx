@@ -17,6 +17,7 @@ import {
     Building2, ShieldCheck
 } from 'lucide-react';
 import { CardSkeleton, StatsBannerSkeleton } from '@/src/components/ui/Skeleton';
+import { messageOf } from '@/src/lib/db/query';
 import { getDistanceKm } from '@/src/lib/format';
 
 // Type Definitions
@@ -55,7 +56,7 @@ export interface Vendor {
     rating?: number | null;
     reviews?: number;
     imageUrl?: string;
-    operatingHours: string;
+    operatingHours: string | null;
     postedAt?: number;
     distanceKm?: number | null;
 }
@@ -117,25 +118,22 @@ export default function KomunitiView() {
     const [whatsapp, setWhatsapp] = useState('');
     const [description, setDescription] = useState('');
 
-    // Fetch community-posted data on mount and location changes
-    const loadCommunityData = () => {
-        setIsLoading(true);
-        const locQuery = locationLabel && locationLabel !== 'Lokasi Semasa' ? `?location=${encodeURIComponent(locationLabel)}` : '';
-        fetch(`/api/komuniti${locQuery}`)
-            .then(res => res.json())
-            .then(data => {
-                if (data.success) {
-                    setJobs(data.jobs || []);
-                    setVendors(data.vendors || []);
-                }
-            })
-            .catch(() => {})
-            .finally(() => setIsLoading(false));
-    };
-
+    const [loadError, setLoadError] = useState<string | null>(null);
     useEffect(() => {
-        loadCommunityData();
-    }, [locationLabel]);
+        (async () => {
+            try {
+                const res = await fetch('/api/komuniti');
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error);
+                setJobs(data.jobs);
+                setVendors(data.vendors);
+            } catch (e) {
+                setLoadError(messageOf(e));
+            } finally {
+                setIsLoading(false);
+            }
+        })();
+    }, []);
 
     // Calculate real Haversine distance from user's live GPS coordinates
     const jobsWithDistance = useMemo(() => {
@@ -222,8 +220,8 @@ export default function KomunitiView() {
                 title: titleOrName,
                 employer: employerOrHours || user?.user_metadata?.full_name || 'Majikan Tempatan',
                 location,
-                lat: userLat || 0,
-                lng: userLng || 0,
+                lat: userLat,
+                lng: userLng,
                 category: category || 'Runcit',
                 wageMYR: Number(wageMYR) || 0,
                 wageType,
@@ -233,10 +231,10 @@ export default function KomunitiView() {
             } : {
                 itemType: 'vendor',
                 name: titleOrName,
-                operatingHours: employerOrHours || '8:00 AM - 6:00 PM',
+                operatingHours: employerOrHours,
                 location,
-                lat: userLat || 0,
-                lng: userLng || 0,
+                lat: userLat,
+                lng: userLng,
                 category: category || 'Makanan',
                 whatsapp,
                 description
@@ -251,6 +249,7 @@ export default function KomunitiView() {
                 body: JSON.stringify(payload)
             });
             const data = await res.json();
+            if (!res.ok) throw new Error(data.error);
             if (data.success) {
                 if (subTab === 'kerja' && data.job) {
                     setJobs(prev => [data.job, ...prev]);
@@ -267,7 +266,7 @@ export default function KomunitiView() {
                 setDescription('');
             }
         } catch (err) {
-            console.error('Failed to advertise item:', err);
+            alert(`Iklan tidak disiarkan. ${messageOf(err)}`);
         } finally {
             setIsSubmitting(false);
         }
@@ -392,7 +391,9 @@ export default function KomunitiView() {
 
             {/* Content */}
             <AnimatePresence mode="wait">
-                {isLoading ? (
+                {loadError ? (
+                    <div role="alert" className="p-8 text-center rounded-2xl border border-red-500/40 text-xs font-bold text-[color:var(--text-primary)]">{loadError}</div>
+                ) : isLoading ? (
                     <div className="space-y-4">
                         <StatsBannerSkeleton />
                         <CardSkeleton />
@@ -572,7 +573,7 @@ export default function KomunitiView() {
                                                     <MapPin className="w-3 h-3 text-zinc-500" /> {vendor.location}
                                                 </span>
                                                 <span className="flex items-center gap-1 text-[10px] font-medium">
-                                                    <Clock className="w-3 h-3 text-zinc-500" /> {vendor.operatingHours}
+                                                    <Clock className="w-3 h-3 text-zinc-500" /> {vendor.operatingHours || 'Waktu operasi tidak dinyatakan'}
                                                 </span>
                                             </div>
                                         </div>

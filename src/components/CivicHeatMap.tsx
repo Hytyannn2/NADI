@@ -1,19 +1,19 @@
 /**
  * Multi-Layer Civic GIS Heatmap
  * 
- * Renders interactive Leaflet map overlaying road hazards, flood risk zones,
- * IoT sensor nodes, evacuation centers (PPS), and local micro-vendors.
+ * Renders interactive Leaflet map overlaying public reports, river sensors,
+ * evacuation centers (PPS), and local micro-vendors. Only stored records are drawn:
+ * a layer that is empty or failed says so, and never shows sample points.
  */
 'use client';
 
-import { useEffect, useState, useMemo, useCallback, Fragment } from 'react';
+import { useEffect, useState, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Map,
   X,
   AlertTriangle,
-  Droplets,
   Construction,
   MapPin,
   Home,
@@ -33,25 +33,27 @@ import type { Map as LeafletMap, LatLngBounds, LeafletEvent } from 'leaflet';
 import dynamic from 'next/dynamic';
 import 'leaflet/dist/leaflet.css';
 
+import useSWR from 'swr';
 import { createClient } from '@/src/lib/supabase/client';
 import { useWeather } from '@/src/hooks/useWeather';
-import { useLiveSensor } from '@/src/hooks/useLiveSensor';
-import { FLOOD_DANGER_M, FLOOD_WARNING_M, PROTOTYPE_NOTE, SENSOR_STATUS_TEXT } from '@/src/lib/flood';
+import { useLiveSensors, type LiveSensor } from '@/src/hooks/useLiveSensor';
+import { useShelters } from '@/src/hooks/useShelters';
+import { CIVIC_CATEGORIES } from '@/src/lib/aduan';
+import type { Shelter } from '@/src/lib/db/flood';
+import { listPublicReports } from '@/src/lib/db/reports';
+import { PROTOTYPE_NOTE, SENSOR_RISK_TEXT } from '@/src/lib/flood';
 import { useLanguage } from '@/src/context/LanguageContext';
-import { ALL_KELANTAN_PPS_CENTERS, JAJAHAN_CENTER_COORDS, SUBDISTRICT_COORDS } from '@/src/data/kelantanPpsCenters';
-import { DEFAULT_SENSOR_NODE, DEFAULT_SENSOR_LOCATION } from '@/src/config/constants';
-import { FALLBACK_FLOOD_ZONES, FALLBACK_VENDORS } from '@/src/data/fallbacks';
+import { JAJAHAN_CENTER_COORDS, SUBDISTRICT_COORDS } from '@/src/data/kelantanPlaces';
 import PpsVerificationModal from '@/src/components/PpsVerificationModal';
 import { formatReportRelative, formatReportExact, getDistanceKm } from '@/src/lib/format';
 
 // Dynamic import to prevent SSR window reference errors in Leaflet
 const MapContainer = dynamic(() => import('react-leaflet').then((m) => m.MapContainer), { ssr: false });
 const CircleMarker = dynamic(() => import('react-leaflet').then((m) => m.CircleMarker), { ssr: false });
-const Circle = dynamic(() => import('react-leaflet').then((m) => m.Circle), { ssr: false });
 const Marker = dynamic(() => import('react-leaflet').then((m) => m.Marker), { ssr: false });
 const Popup = dynamic(() => import('react-leaflet').then((m) => m.Popup), { ssr: false });
 
-export type HeatType = 'pothole' | 'flood' | 'pps' | 'sensor' | 'vendor';
+export type HeatType = 'report' | 'pps' | 'sensor' | 'vendor';
 
 interface HeatPoint {
   id?: string;
@@ -62,11 +64,9 @@ interface HeatPoint {
   sublabel?: string;
   severity: number;
   createdAt?: string;
-  isExact?: boolean;
-  snappedTo?: string | null;
   jajahan?: string;
-  loraRadius?: number;
-  loraMaxRadius?: number;
+  shelter?: Shelter;
+  sensor?: LiveSensor;
 }
 
 interface ClusterPoint {
@@ -87,15 +87,16 @@ const TYPE_CONFIG: Record<
   HeatType,
   { color: string; labelMs: string; labelEn: string; icon: LucideIcon }
 > = {
-  pothole: { color: '#EF4444', labelMs: 'Jalan Berlubang', labelEn: 'Potholes', icon: Construction },
-  flood: { color: '#3B82F6', labelMs: 'Zon Banjir', labelEn: 'Flood Zones', icon: Droplets },
+  report: { color: '#EF4444', labelMs: 'Aduan Awam', labelEn: 'Public Reports', icon: Construction },
   pps: { color: '#10B981', labelMs: 'Pusat Pemindahan (PPS)', labelEn: 'PPS Shelters', icon: Home },
   sensor: { color: '#8B5CF6', labelMs: 'Pengesan Sungai', labelEn: 'River Sensors', icon: Radio },
   vendor: { color: '#EC4899', labelMs: 'Perniagaan Komuniti', labelEn: 'Local Businesses', icon: Store },
 };
 
+const ALL_LAYERS: Record<HeatType, boolean> = { report: true, pps: true, sensor: true, vendor: true };
+
 // Default center (Jambatan Sultan Yahya Petra, Kota Bharu)
-const DEFAULT_CENTER: [number, number] = [DEFAULT_SENSOR_LOCATION.lat, DEFAULT_SENSOR_LOCATION.lng];
+const DEFAULT_CENTER: [number, number] = [6.1165, 102.2283];
 
 // Web Mercator pixel projection at given zoom (256px tile standard)
 function projectLatLonToPixel(lat: number, lng: number, zoom: number): { x: number; y: number } {
@@ -351,28 +352,23 @@ function MapEventsController({
   return null;
 }
 
-export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
+interface MapVendor { id: string; name: string; category: string; district: string | null; lat: number | null; lng: number | null }
+
+async function loadVendors(): Promise<MapVendor[]> {
+  const res = await fetch('/api/komuniti');
+  const body = await res.json();
+  if (!res.ok) throw new Error(body.error);
+  return body.vendors;
+}
+
+export default function CivicHeatMap({ onClose, onOpenBencana }: { onClose: () => void; onOpenBencana: () => void }) {
   const { lang } = useLanguage();
   const isMs = lang === 'ms' || (lang as string) === 'BM';
   const [mounted, setMounted] = useState(false);
-  const [filters, setFilters] = useState<Record<HeatType, boolean>>({
-    pothole: true,
-    flood: true,
-    pps: true,
-    sensor: true,
-    vendor: true,
-  });
+  const [filters, setFilters] = useState<Record<HeatType, boolean>>(ALL_LAYERS);
   const [radiusFilter, setRadiusFilter] = useState<'all' | 2 | 5 | 10>('all');
   const [selectedJajahan, setSelectedJajahan] = useState<string | null>(null);
-  const [points, setPoints] = useState<HeatPoint[]>([]);
-  const [floodZones, setFloodZones] = useState<{ name: string; center: [number, number]; radius: number; jajahan?: string }[]>(() =>
-    FALLBACK_FLOOD_ZONES.map((z) => ({
-      ...z,
-      jajahan: matchJajahan(z.name, z.center[0], z.center[1]),
-    }))
-  );
   const [userLocation, setUserLocation] = useState<[number, number] | null>(null);
-  const liveSensorData = useLiveSensor();
   const [zoomLevel, setZoomLevel] = useState<number>(13);
   const [mapBounds, setMapBounds] = useState<LatLngBounds | null>(null);
   const [mapReady, setMapReady] = useState(false);
@@ -381,15 +377,7 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [legendOpen, setLegendOpen] = useState(false);
   const [activeMap, setActiveMap] = useState<LeafletMap | null>(null);
-  const [verifyCenter, setVerifyCenter] = useState<{
-    name: string;
-    jajahan?: string;
-    district?: string;
-    currentLat?: number;
-    currentLng?: number;
-    snappedTo?: string | null;
-  } | null>(null);
-  const supabase = useMemo(() => createClient(), []);
+  const [verifyShelter, setVerifyShelter] = useState<Shelter | null>(null);
 
   const { userLat, userLng } = useWeather();
   const mapInstanceKey = useMemo(() => `nadi-map-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`, []);
@@ -411,27 +399,6 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
     }
   }, [userLat, userLng, activeMap]);
 
-  // Fetch real flood risk zones from Supabase nadi_bencana_zones if available
-  useEffect(() => {
-    const fetchZones = async () => {
-      try {
-        const { data } = await supabase.from('nadi_bencana_zones').select('*');
-        if (data && data.length > 0) {
-          const mapped = data.map((z: any) => ({
-            name: z.zone_name || z.name || 'Zon Risiko Banjir',
-            center: [z.latitude || 6.1200, z.longitude || 102.2250] as [number, number],
-            radius: z.radius_meters || 3200,
-            jajahan: matchJajahan(z.zone_name || z.name, z.latitude, z.longitude),
-          }));
-          setFloodZones(mapped);
-        }
-      } catch (err) {
-        console.warn('[CivicHeatMap] Flood zones fetch notice:', err);
-      }
-    };
-    fetchZones();
-  }, [supabase]);
-
   // Category filter state helpers: check if all categories are active
   const isAllCategoriesActive = useMemo(() => {
     return (Object.keys(TYPE_CONFIG) as HeatType[]).every((t) => filters[t]);
@@ -440,42 +407,17 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
   // Handle category chip click: if all active, isolate to this category; otherwise toggle
   const handleCategoryClick = (type: HeatType) => {
     if (isAllCategoriesActive) {
-      setFilters({
-        pothole: false,
-        flood: false,
-        pps: false,
-        sensor: false,
-        vendor: false,
-        [type]: true,
-      });
+      setFilters({ report: false, pps: false, sensor: false, vendor: false, [type]: true });
     } else {
       setFilters((prev) => {
         const next = { ...prev, [type]: !prev[type] };
-        const anyActive = (Object.keys(TYPE_CONFIG) as HeatType[]).some((t) => next[t]);
-        if (!anyActive) {
-          return {
-            pothole: true,
-            flood: true,
-            pps: true,
-            sensor: true,
-            vendor: true,
-          };
-        }
-        return next;
+        return Object.values(next).some(Boolean) ? next : ALL_LAYERS;
       });
     }
   };
 
   // Reset all category layers to active
-  const handleResetCategories = () => {
-    setFilters({
-      pothole: true,
-      flood: true,
-      pps: true,
-      sensor: true,
-      vendor: true,
-    });
-  };
+  const handleResetCategories = () => setFilters(ALL_LAYERS);
 
   // 2D Filter Jajahan Selector: sets selected Jajahan and flies to coordinates
   const handleSelectJajahan = (jajahan: string | null, coords?: { lat: number; lng: number }) => {
@@ -535,230 +477,59 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
     setSearchSuggestions([]);
   };
 
-  // Fetch all 6 live civic & disaster data streams
-  const loadHeatPoints = useCallback(async () => {
-    const heatPoints: HeatPoint[] = [];
+  // Reports hold private columns, so they are not in Realtime: ask again every minute instead
+  const reports = useSWR('map_reports', () => listPublicReports(createClient(), ['pending', 'verified'], 200), { refreshInterval: 60_000 });
+  const vendors = useSWR('map_vendors', loadVendors, { revalidateOnFocus: false });
+  const { shelters, error: sheltersError } = useShelters();
+  const sensors = useLiveSensors({ intervalMs: 10_000 });
+  const failedLayers = [reports.error && 'Aduan', sheltersError && 'PPS', vendors.error && 'Perniagaan'].filter(Boolean);
 
-    // 2. Infra Reports (Potholes & Floods) from Supabase
-    try {
-      const { data: infraData } = await supabase
-        .from('nadi_infra_reports')
-        .select('id, lat, lng, z_dropped, status, title, ai_analysis, created_at') // no photos: the map never shows them
-        .in('status', ['pending', 'verified']) // resolved = fixed, rejected = spam
-        .order('created_at', { ascending: false })
-        .limit(200);
-
-      if (infraData) {
-        infraData.forEach((r: any) => {
-          const lat = r.latitude || r.lat;
-          const lng = r.longitude || r.lng;
-          if (lat && lng) {
-            const damageType = String(r.ai_analysis?.damageType || r.issue_type || r.title || '').toLowerCase();
-            const isFlood = damageType.includes('flood') || damageType.includes('banjir') || damageType.includes('air naik') || r.ai_analysis?.type === 'flood';
-            const reportType: HeatType = isFlood ? 'flood' : 'pothole';
-            const mainLabel = r.title || r.ai_analysis?.damageType || (reportType === 'pothole' ? (isMs ? 'Lubang Jalan Dikesan' : 'Detected Pothole') : (isMs ? 'Laporan Banjir Awam' : 'Public Flood Report'));
-            const subLabel = r.ai_analysis?.riskAssessment 
-              || r.location_name 
-              || (r.z_dropped ? `Impak: ${Number(r.z_dropped).toFixed(1)}g • ${r.status === 'verified' ? '✓ Disahkan' : 'Dalam Semakan'}` : (r.status === 'verified' ? '✓ Disahkan PBT' : 'Dalam Semakan'));
-
-            const severity = Number(
-              r.severity ??
-              r.ai_analysis?.severityScore ??
-              r.ai_analysis?.visualSeverity ??
-              (r.z_dropped > 2 ? 4 : 3)
-            );
-
-            heatPoints.push({
-              id: r.id,
-              lat: Number(lat),
-              lng: Number(lng),
-              type: reportType,
-              label: mainLabel,
-              sublabel: subLabel,
-              severity,
-              createdAt: r.created_at,
-              jajahan: matchJajahan(r.district || r.jajahan || r.location_name, Number(lat), Number(lng)),
-            });
-          }
-        });
-      }
-    } catch (err) {
-      console.warn('[CivicHeatMap] Infra reports fetch notice:', err);
-    }
-
-    // 4. Official PPS Evacuation Centers (All 600+ Real Kelantan Centers)
-    let ppsOverrides: Record<string, { lat: number; lng: number; isExact: boolean }> = {};
-    try {
-      const stored = JSON.parse(localStorage.getItem('nadi_pps_corrections') || '[]');
-      if (Array.isArray(stored)) {
-        stored.forEach((item: any) => {
-          if (item.center_name && item.suggested_lat && item.suggested_lng) {
-            ppsOverrides[item.center_name] = {
-              lat: Number(item.suggested_lat),
-              lng: Number(item.suggested_lng),
-              isExact: true
-            };
-          }
-        });
-      }
-    } catch {
-      // ignore localStorage quota/JSON errors
-    }
-
-    try {
-      const { data: approved } = await supabase
-        .from('nadi_pps_corrections')
-        .select('center_name, suggested_lat, suggested_lng')
-        .eq('status', 'approved')
-        .order('reviewed_at'); // latest approval per centre wins
-      if (approved && approved.length > 0) {
-        approved.forEach((item: any) => {
-          ppsOverrides[item.center_name] = {
-            lat: Number(item.suggested_lat),
-            lng: Number(item.suggested_lng),
-            isExact: true
-          };
-        });
-      }
-    } catch {
-      // Table might not exist yet, silent fallback
-    }
-
-    ALL_KELANTAN_PPS_CENTERS.forEach((center, idx) => {
-      const override = ppsOverrides[center.name];
-      const lat = override ? override.lat : center.lat;
-      const lng = override ? override.lng : center.lng;
-      const isExact = override ? override.isExact : center.isExact;
-      const snappedTo = override ? null : center.snappedTo;
-
-      heatPoints.push({
-        lat,
-        lng,
-        type: 'pps',
-        label: center.name,
-        sublabel: `${center.jajahan} · ${center.type}`,
-        severity: center.capacity > 400 || idx % 4 === 0 ? 3 : 2,
-        isExact,
-        snappedTo,
-        jajahan: matchJajahan(center.jajahan, lat, lng),
-      });
-    });
-
-    // 5. River Water Sensor Hardware Nodes (Jambatan Sultan Yahya Petra LoRaWAN Node)
-    try {
-      const { data: sensorNodes } = await supabase.from('nadi_bencana_sensors').select('*');
-      if (sensorNodes && sensorNodes.length > 0) {
-        sensorNodes.forEach((node) => {
-          const sLat = node.latitude || DEFAULT_SENSOR_LOCATION.lat;
-          const sLng = node.longitude || DEFAULT_SENSOR_LOCATION.lng;
-          heatPoints.push({
-            lat: sLat,
-            lng: sLng,
-            type: 'sensor',
-            label: node.name || DEFAULT_SENSOR_NODE,
-            sublabel: `Ultrasonic Sonar Telemetry · ${node.location_name || DEFAULT_SENSOR_LOCATION.locationName}`,
-            severity: 5,
-            jajahan: matchJajahan(node.district || DEFAULT_SENSOR_LOCATION.district, sLat, sLng),
-            loraRadius: node.lora_radius_meters || DEFAULT_SENSOR_LOCATION.loraRadiusMeters,
-            loraMaxRadius: node.lora_max_radius_meters || DEFAULT_SENSOR_LOCATION.loraMaxRadiusMeters,
-          });
-        });
-      } else {
-        const sLat = DEFAULT_SENSOR_LOCATION.lat;
-        const sLng = DEFAULT_SENSOR_LOCATION.lng;
-        heatPoints.push({
-          lat: sLat,
-          lng: sLng,
-          type: 'sensor',
-          label: DEFAULT_SENSOR_NODE,
-          sublabel: `Ultrasonic Sonar Telemetry · ${DEFAULT_SENSOR_LOCATION.locationName}`,
-          severity: 5,
-          jajahan: matchJajahan(DEFAULT_SENSOR_LOCATION.district, sLat, sLng),
-          loraRadius: DEFAULT_SENSOR_LOCATION.loraRadiusMeters,
-          loraMaxRadius: DEFAULT_SENSOR_LOCATION.loraMaxRadiusMeters,
-        });
-      }
-    } catch {
-      const sLat = DEFAULT_SENSOR_LOCATION.lat;
-      const sLng = DEFAULT_SENSOR_LOCATION.lng;
-      heatPoints.push({
-        lat: sLat,
-        lng: sLng,
-        type: 'sensor',
-        label: DEFAULT_SENSOR_NODE,
-        sublabel: `Ultrasonic Sonar Telemetry · ${DEFAULT_SENSOR_LOCATION.locationName}`,
-        severity: 5,
-        jajahan: matchJajahan(DEFAULT_SENSOR_LOCATION.district, sLat, sLng),
-        loraRadius: DEFAULT_SENSOR_LOCATION.loraRadiusMeters,
-        loraMaxRadius: DEFAULT_SENSOR_LOCATION.loraMaxRadiusMeters,
-      });
-    }
-
-    // 6. Community Merchants / B40 Businesses (Supabase or Fallback)
-    try {
-      const { data: vendorData } = await supabase.from('nadi_vendors').select('*').limit(50);
-      if (vendorData && vendorData.length > 0) {
-        vendorData.forEach((v) => {
-          if (v.latitude && v.longitude) {
-            heatPoints.push({
-              lat: v.latitude,
-              lng: v.longitude,
-              type: 'vendor',
-              label: v.name,
-              sublabel: v.category || (isMs ? 'Perniagaan Komuniti' : 'Local Business'),
-              severity: 1,
-              jajahan: matchJajahan(v.district, v.latitude, v.longitude),
-            });
-          }
-        });
-      } else {
-        FALLBACK_VENDORS.forEach((v) => {
-          heatPoints.push({
-            lat: v.lat,
-            lng: v.lng,
-            type: 'vendor',
-            label: v.name,
-            sublabel: v.category,
-            severity: 1,
-            jajahan: matchJajahan(v.district, v.lat, v.lng),
-          });
-        });
-      }
-    } catch {
-      FALLBACK_VENDORS.forEach((v) => {
-        heatPoints.push({
-          lat: v.lat,
-          lng: v.lng,
-          type: 'vendor',
-          label: v.name,
-          sublabel: v.category,
-          severity: 1,
-          jajahan: matchJajahan(v.district, v.lat, v.lng),
-        });
-      });
-    }
-
-    setPoints(heatPoints);
-  }, [supabase, isMs, userLat, userLng]);
-
-  useEffect(() => {
-    loadHeatPoints();
-  }, [loadHeatPoints]);
-
-  // Real-time Supabase updates listener
-  useEffect(() => {
-    const channel = supabase
-      .channel('heatmap_realtime_updates')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'nadi_infra_reports' }, () => {
-        console.log('⚡ [CivicHeatMap] Live infra report change detected — updating map points');
-        loadHeatPoints();
-      })
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [supabase, loadHeatPoints]);
+  const points = useMemo<HeatPoint[]>(() => [
+    ...(reports.data ?? []).map((r): HeatPoint => ({
+      id: r.id,
+      lat: r.lat_approx,
+      lng: r.lng_approx,
+      type: 'report',
+      label: CIVIC_CATEGORIES.find((c) => c.id === r.category)?.label ?? r.category,
+      sublabel: [r.area_name, r.status === 'verified' ? 'Disemak pegawai NADI' : 'Belum disemak'].filter(Boolean).join(' · '),
+      severity: r.severity ?? 1,
+      createdAt: r.created_at,
+      jajahan: matchJajahan(r.area_name, r.lat_approx, r.lng_approx),
+    })),
+    ...shelters.map((shelter): HeatPoint => ({
+      id: shelter.id,
+      lat: shelter.lat,
+      lng: shelter.lng,
+      type: 'pps',
+      label: shelter.name,
+      sublabel: `${shelter.district} · ${shelter.kind}`,
+      severity: 2,
+      jajahan: matchJajahan(shelter.district, shelter.lat, shelter.lng),
+      shelter,
+    })),
+    // A sensor without a position is not installed at a river yet, so it has no place on the map
+    ...sensors.flatMap((sensor): HeatPoint[] => sensor.lat === null || sensor.lng === null ? [] : [{
+      id: sensor.id ?? sensor.name,
+      lat: sensor.lat,
+      lng: sensor.lng,
+      type: 'sensor',
+      label: sensor.name,
+      sublabel: sensor.place,
+      severity: 5,
+      jajahan: matchJajahan(sensor.district, sensor.lat, sensor.lng),
+      sensor,
+    }]),
+    ...(vendors.data ?? []).flatMap((v): HeatPoint[] => v.lat === null || v.lng === null ? [] : [{
+      id: v.id,
+      lat: v.lat,
+      lng: v.lng,
+      type: 'vendor',
+      label: v.name,
+      sublabel: v.category,
+      severity: 1,
+      jajahan: matchJajahan(v.district, v.lat, v.lng),
+    }]),
+  ], [reports.data, shelters, sensors, vendors.data]);
 
   useEffect(() => {
     setMapReady(true);
@@ -896,7 +667,7 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
               {isMs ? 'Peta Aduan' : 'Heat Map'}
             </h3>
             <p className="hidden sm:block text-[11px] text-zinc-400 mt-0.5">
-              {isMs ? 'Kerosakan Jalan, Banjir & PPS' : 'Potholes, Flood Risk & PPS'}
+              {isMs ? 'Aduan, PPS & Sensor Sungai' : 'Reports, Shelters & River Sensors'}
             </p>
           </div>
         </div>
@@ -1064,6 +835,11 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
 
       {/* Map Canvas Container */}
       <div className="flex-1 relative w-full h-full min-h-0">
+        {failedLayers.length > 0 && (
+          <div role="alert" className="absolute top-3 right-3 z-[1000] max-w-[70vw] bg-zinc-900 border border-amber-500/60 text-amber-200 text-xs font-semibold px-3 py-2 rounded-xl">
+            {isMs ? 'Tidak dapat dimuatkan: ' : 'Could not load: '}{failedLayers.join(', ')}
+          </div>
+        )}
         {/* Active 2D Filter Floating Status Pill */}
         {(selectedJajahan || !isAllCategoriesActive) && (
           <div className="absolute top-3 left-3 z-[1000] flex items-center gap-2 bg-zinc-900/90 backdrop-blur-md border border-zinc-700/80 px-3 py-1.5 rounded-xl shadow-2xl text-xs">
@@ -1108,65 +884,6 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
           >
             <MapEventsController onMapInit={setActiveMap} onMapChange={handleMapChange} />
 
-            {/* Flood risk zones */}
-            {filters.flood &&
-              floodZones
-                .filter((zone) => !selectedJajahan || (zone as any).jajahan === selectedJajahan)
-                .map((zone, i) => (
-                  <Circle
-                  key={`flood-zone-${i}`}
-                  center={zone.center}
-                  radius={zone.radius}
-                  interactive={false}
-                  pathOptions={{
-                    color: '#3B82F6',
-                    fillColor: '#3B82F6',
-                    fillOpacity: 0.12,
-                    weight: 1.5,
-                    dashArray: '6, 8',
-                  }}
-                />
-              ))}
-
-            {/* LoRaWAN Sensor Coverage Radius Circles (3km Reliable / 5km River Corridor LOS) */}
-            {filters.sensor &&
-              points
-                .filter((p: HeatPoint) => p.type === 'sensor' && (!selectedJajahan || p.jajahan === selectedJajahan))
-                .map((sensor: HeatPoint, i: number) => {
-                  const reliableRadius = sensor.loraRadius || 3000;
-                  const extendedRadius = sensor.loraMaxRadius || 5000;
-                  return (
-                    <Fragment key={`sensor-coverage-${i}`}>
-                      {/* Outer Extended Line-of-Sight River Corridor (~5km) */}
-                      <Circle
-                        center={[sensor.lat, sensor.lng]}
-                        radius={extendedRadius}
-                        interactive={false}
-                        pathOptions={{
-                          color: '#8B5CF6',
-                          fillColor: '#8B5CF6',
-                          fillOpacity: 0.04,
-                          weight: 1,
-                          dashArray: '4, 10',
-                        }}
-                      />
-                      {/* Inner Reliable Urban/Suburban Coverage Radius (~3km) */}
-                      <Circle
-                        center={[sensor.lat, sensor.lng]}
-                        radius={reliableRadius}
-                        interactive={false}
-                        pathOptions={{
-                          color: '#A855F7',
-                          fillColor: '#8B5CF6',
-                          fillOpacity: 0.09,
-                          weight: 2,
-                          dashArray: '8, 8',
-                        }}
-                      />
-                    </Fragment>
-                  );
-                })}
-
             {clusterPoints.map((cluster) => {
               const cfg = TYPE_CONFIG[cluster.type || 'pps'];
               const distFromUser =
@@ -1191,17 +908,19 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
               // Render Individual Circle Marker (Small crisp circle when zoomed in)
               const point = cluster.points[0] || cluster;
               const TypeIcon = cfg.icon;
+              const { shelter, sensor } = point as HeatPoint;
+              const isGuessedPin = shelter !== undefined && !shelter.is_exact;
               return (
                 <CircleMarker
                   key={cluster.id}
                   center={[point.lat, point.lng]}
                   radius={point.type === 'sensor' ? 14 : 11}
                   pathOptions={{
-                    color: point.type === 'pps' && !point.isExact ? '#F59E0B' : cfg.color,
-                    fillColor: point.type === 'pps' && !point.isExact ? '#F59E0B' : cfg.color,
-                    fillOpacity: point.type === 'pps' && !point.isExact ? 0.25 : 0.38,
+                    color: isGuessedPin ? '#F59E0B' : cfg.color,
+                    fillColor: isGuessedPin ? '#F59E0B' : cfg.color,
+                    fillOpacity: isGuessedPin ? 0.25 : 0.38,
                     weight: 2.5,
-                    dashArray: point.type === 'pps' && !point.isExact ? '4, 4' : undefined,
+                    dashArray: isGuessedPin ? '4, 4' : undefined,
                   }}
                 >
                   <Popup className="nadi-popup">
@@ -1257,20 +976,20 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
                         )}
 
                         {/* Live IoT Sensor Telemetry Card */}
-                        {point.type === 'sensor' && (
+                        {sensor && (
                           <div className="my-1 p-2.5 rounded-xl bg-zinc-900/90 text-white font-sans border border-purple-500/40 flex flex-col gap-2 shadow-lg">
                             <div className="flex items-center justify-between text-[9px] text-zinc-400 font-bold">
                               <span className="flex items-center gap-1.5 text-purple-300">
                                 <span className="w-2 h-2 rounded-full bg-purple-500" />
-                                PROTOTAIP · LoRa 433 MHz
+                                {sensor.mode === 'river' ? 'SENSOR SUNGAI' : 'PROTOTAIP'}
                               </span>
-                              {liveSensorData.is_online ? (
+                              {sensor.is_current ? (
                                 <span className="text-emerald-400 font-bold flex items-center gap-1">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" /> LIVE NODE
+                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" /> BACAAN TERKINI
                                 </span>
                               ) : (
                                 <span className="text-zinc-400 font-bold flex items-center gap-1">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-zinc-500" /> OFFLINE
+                                  <span className="w-1.5 h-1.5 rounded-full bg-zinc-500" /> TIADA BACAAN TERKINI
                                 </span>
                               )}
                             </div>
@@ -1279,51 +998,36 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
                             <div className="flex items-baseline justify-between">
                               <div className="flex items-baseline gap-1.5">
                                 <span className="text-xl font-black text-purple-300">
-                                  {liveSensorData.water_level !== null ? `${liveSensorData.water_level.toFixed(2)}m` : '—'}
+                                  {sensor.level_m !== null ? `${sensor.level_m.toFixed(2)}m` : '—'}
                                 </span>
-                                {liveSensorData.water_level !== null && (
+                                {sensor.level_m !== null && (
                                   <span className="text-[10px] text-zinc-400">
-                                    ({Math.round(liveSensorData.water_level * 100)} cm)
+                                    ({Math.round(sensor.level_m * 100)} cm)
                                   </span>
                                 )}
                               </div>
                               <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full border uppercase tracking-wide ${
-                                liveSensorData.status === 'safe' ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
-                                  : liveSensorData.status === 'warning' ? 'bg-orange-500/20 text-orange-300 border-orange-500/30'
-                                  : liveSensorData.status === 'danger' ? 'bg-red-500/20 text-red-300 border-red-500/40'
+                                sensor.risk === 'normal' ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                                  : sensor.risk === 'warning' ? 'bg-orange-500/20 text-orange-300 border-orange-500/30'
+                                  : sensor.risk === 'danger' ? 'bg-red-500/20 text-red-300 border-red-500/40'
                                   : 'bg-zinc-800 text-zinc-200 border-zinc-600'
                               }`}>
-                                {SENSOR_STATUS_TEXT[liveSensorData.status] ?? SENSOR_STATUS_TEXT.offline}
+                                {SENSOR_RISK_TEXT[sensor.risk]}
                               </span>
                             </div>
 
-                            {/* Water level progress bar */}
-                            <div className="w-full bg-zinc-800 h-1.5 rounded-full overflow-hidden border border-zinc-700">
-                              <div
-                                className="bg-emerald-500 h-full rounded-full transition-all duration-500"
-                                style={{ width: `${liveSensorData.water_level !== null ? Math.min(100, Math.max(10, (liveSensorData.water_level / FLOOD_DANGER_M) * 100)) : 0}%` }}
-                              />
-                            </div>
-                            <div className="flex justify-between text-[8px] text-zinc-400 font-medium">
-                              <span>Biasa &lt;{FLOOD_WARNING_M.toFixed(1)}m</span>
-                              <span className="text-amber-400">Amaran {FLOOD_WARNING_M.toFixed(1)}m</span>
-                              <span className="text-red-400 font-bold">Bahaya {FLOOD_DANGER_M.toFixed(1)}m</span>
-                            </div>
-                            <p className="text-[10px] text-zinc-300">{PROTOTYPE_NOTE}</p>
+                            {sensor.received_at && (
+                              <p className="text-[10px] text-zinc-300">Dibaca {formatReportRelative(sensor.received_at, isMs)}, {formatReportExact(sensor.received_at, isMs)}</p>
+                            )}
+                            {!sensor.is_current && <p className="text-[10px] text-amber-300">Ini tidak bermaksud selamat.</p>}
+                            {sensor.warning_level_m !== null && sensor.danger_level_m !== null && (
+                              <div className="flex justify-between text-[10px] text-zinc-300 font-medium">
+                                <span>Amaran {sensor.warning_level_m.toFixed(1)}m</span>
+                                <span>Bahaya {sensor.danger_level_m.toFixed(1)}m</span>
+                              </div>
+                            )}
+                            {sensor.mode !== 'river' && <p className="text-[10px] text-zinc-300">{PROTOTYPE_NOTE}</p>}
 
-                            {/* RF & Coverage Info */}
-                            <div className="pt-2 border-t border-zinc-800/80 grid grid-cols-2 gap-1.5 text-[9px]">
-                              <div className="bg-zinc-800/70 p-1.5 rounded-lg border border-purple-500/20">
-                                <span className="text-zinc-400 block text-[8px] font-semibold">RADIUS LIPUTAN</span>
-                                <span className="font-bold text-purple-300">~3.0 km (Bandar)</span>
-                                <span className="text-[8px] text-zinc-400 block">~5.0 km (Sg. LOS)</span>
-                              </div>
-                              <div className="bg-zinc-800/70 p-1.5 rounded-lg border border-purple-500/20">
-                                <span className="text-zinc-400 block text-[8px] font-semibold">TELEMETRI RF</span>
-                                <span className="font-bold text-zinc-200">RSSI: {liveSensorData.rssi_dbm ?? '—'} dBm</span>
-                                <span className="text-[8px] text-zinc-300 block">Bateri: {liveSensorData.battery_pct ?? '—'}%</span>
-                              </div>
-                            </div>
                           </div>
                         )}
                       </div>
@@ -1331,18 +1035,19 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
                       {/* e) ACTION ROW */}
                       {point.type === 'sensor' ? (
                         <div className="h-[34px] mt-0.5">
-                          <a
-                            href="/bencana?tab=sensors"
+                          <button
+                            type="button"
+                            onClick={onOpenBencana}
                             className="w-full h-full bg-purple-900/50 hover:bg-purple-800/60 border border-purple-500/40 hover:border-purple-400/70 rounded-xl flex items-center justify-center gap-1.5 text-[11px] font-bold text-purple-200 no-underline active:scale-95 transition-all shadow-md"
                           >
                             <Radio className="w-3.5 h-3.5 text-purple-400" />
-                            <span>Lihat Telemetri &amp; Graf Paras Air</span>
-                          </a>
+                            <span>Buka skrin Bencana</span>
+                          </button>
                         </div>
                       ) : (
                         <>
                         {/* Approximate PPS pin: never 1-tap navigate to a guessed coordinate */}
-                        {point.type === 'pps' && !point.isExact && (
+                        {isGuessedPin && (
                           <p className="text-[10px] font-bold text-amber-300 bg-amber-500/10 border border-amber-500/40 rounded-lg px-2 py-1.5 flex items-start gap-1.5">
                             <AlertTriangle className="w-3 h-3 shrink-0 mt-px" />
                             {isMs
@@ -1352,7 +1057,7 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
                         )}
                         <div className="grid grid-cols-2 gap-2 h-[34px] mt-0.5">
                           <a
-                            href={point.type === 'pps' && !point.isExact
+                            href={isGuessedPin
                               ? `https://www.waze.com/ul?q=${encodeURIComponent(point.label + ' ' + (point.sublabel || 'Kelantan'))}`
                               : `https://www.waze.com/ul?ll=${point.lat},${point.lng}&navigate=yes`}
                             target="_blank"
@@ -1360,10 +1065,10 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
                             className="bg-zinc-800/90 hover:bg-zinc-700/90 border border-zinc-700/80 hover:border-zinc-500/80 rounded-xl flex items-center justify-center gap-1.5 text-[11px] font-bold text-white no-underline active:scale-95 transition-all shadow-md"
                           >
                             <img src="/icons/waze.png" alt="Waze" className="w-4 h-4 object-contain shrink-0" />
-                            <span className="text-white">{point.type === 'pps' && !point.isExact ? 'Cari Waze' : 'Waze'}</span>
+                            <span className="text-white">{isGuessedPin ? 'Cari Waze' : 'Waze'}</span>
                           </a>
                           <a
-                            href={point.type === 'pps' && !point.isExact
+                            href={isGuessedPin
                               ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(point.label + ' ' + (point.sublabel || 'Kelantan'))}`
                               : `https://www.google.com/maps/dir/?api=1&destination=${point.lat},${point.lng}`}
                             target="_blank"
@@ -1371,43 +1076,36 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
                             className="bg-zinc-800/90 hover:bg-zinc-700/90 border border-zinc-700/80 hover:border-zinc-500/80 rounded-xl flex items-center justify-center gap-1.5 text-[11px] font-bold text-white no-underline active:scale-95 transition-all shadow-md"
                           >
                             <img src="/icons/google-maps.svg" alt="Google Maps" className="w-4 h-4 object-contain shrink-0" />
-                            <span className="text-white">{point.type === 'pps' && !point.isExact ? 'Cari Maps' : 'Google Maps'}</span>
+                            <span className="text-white">{isGuessedPin ? 'Cari Maps' : 'Google Maps'}</span>
                           </a>
                         </div>
                         </>
                       )}
 
                       {/* f) TRUST FOOTER (PPS only) */}
-                      {point.type === 'pps' && (
+                      {shelter && (
                         <div className="pt-2 border-t border-zinc-800/60 flex flex-col gap-2">
                           <div className="flex items-center justify-between text-[8px] uppercase tracking-widest text-zinc-500 font-semibold">
-                            <span>RASMI · JKM / NADMA</span>
-                            {point.isExact ? (
+                            <span>{isMs ? 'Senarai PPS, bukan status buka' : 'Shelter list, not open status'}</span>
+                            {shelter.is_exact ? (
                               <span className="text-emerald-500 font-bold flex items-center gap-1">
-                                <CheckCircle2 className="w-2.5 h-2.5" /> DISAHKAN
+                                <CheckCircle2 className="w-2.5 h-2.5" /> PIN TEPAT
                               </span>
                             ) : (
                               <span className="text-amber-400 font-bold flex items-center gap-1">
-                                <AlertTriangle className="w-2.5 h-2.5" /> ANGGARAN {point.snappedTo ? `(${point.snappedTo})` : ''}
+                                <AlertTriangle className="w-2.5 h-2.5" /> ANGGARAN {shelter.near_place ? `(${shelter.near_place})` : ''}
                               </span>
                             )}
                           </div>
 
-                          {!point.isExact && (
+                          {!shelter.is_exact && (
                             <button
                               type="button"
-                              onClick={() => setVerifyCenter({
-                                name: point.label,
-                                jajahan: point.sublabel?.split(' · ')[0] || 'Kelantan',
-                                district: point.sublabel?.split(' · ')[0] || 'Kelantan',
-                                currentLat: point.lat,
-                                currentLng: point.lng,
-                                snappedTo: point.snappedTo,
-                              })}
+                              onClick={() => setVerifyShelter(shelter)}
                               className="w-full py-1.5 px-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-bold text-[10px] border border-amber-500/40 transition-all flex items-center justify-center gap-1.5 active:scale-95 cursor-pointer"
                             >
                               <MapPin className="w-3 h-3 text-amber-300 shrink-0" />
-                              <span>Bantu Sahkan Lokasi Ini</span>
+                              <span>Cadang Lokasi Betul</span>
                             </button>
                           )}
                         </div>
@@ -1457,7 +1155,7 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
                 {isMs ? 'Memuatkan Peta Haba & Isyarat GIS...' : 'Loading Heatmap & GIS Signals...'}
               </p>
               <p className="text-[10px] text-zinc-500 font-medium">
-                {isMs ? 'Menyegerakkan data PPS, Banjir & Sensor' : 'Syncing PPS, Flood Zones & Sensors'}
+                {isMs ? 'Memuatkan data PPS, aduan & sensor' : 'Loading shelters, reports & sensors'}
               </p>
             </div>
           </div>
@@ -1493,7 +1191,7 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
               className="flex items-center gap-2 px-3.5 py-2 rounded-full bg-zinc-900/95 border border-zinc-700/90 text-white shadow-2xl backdrop-blur-xl text-xs font-bold active:scale-95"
             >
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>{clusterPoints.length} {isMs ? 'titik isyarat' : 'signals near you'}</span>
+              <span>{clusterPoints.length} {isMs ? 'titik di peta' : 'points on the map'}</span>
               {legendOpen ? <ChevronDown className="w-4 h-4 text-zinc-400" /> : <ChevronUp className="w-4 h-4 text-zinc-400" />}
             </button>
           </div>
@@ -1503,7 +1201,7 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-[9px] font-bold uppercase tracking-widest text-zinc-400">
-                  {isMs ? 'Senarai Aduan Berdekatan' : 'Signals Near You'}
+                  {isMs ? 'Titik di peta' : 'Points on the map'}
                 </p>
                 <p className="text-xl font-bold text-white">
                   {clusterPoints.length} <span className="text-xs font-medium text-zinc-400">{isMs ? 'kawasan' : 'points/clusters'}</span>
@@ -1525,7 +1223,7 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
                     <span className="w-2 h-2 rounded-full shrink-0" style={{ background: cfg.color }} />
                     <div className="min-w-0">
                       <p className="text-[10px] font-bold text-zinc-200 truncate leading-tight">{label}</p>
-                      <p className="text-[9px] text-zinc-400">{count} {isMs ? 'aktif' : 'active'}</p>
+                      <p className="text-[9px] text-zinc-400">{count} {isMs ? 'rekod' : 'records'}</p>
                     </div>
                   </div>
                 );
@@ -1535,14 +1233,7 @@ export default function CivicHeatMap({ onClose }: { onClose: () => void }) {
         </div>
 
         {/* PPS Crowd-sourced Verification Modal */}
-        <PpsVerificationModal
-          isOpen={!!verifyCenter}
-          onClose={() => setVerifyCenter(null)}
-          center={verifyCenter}
-          onVerified={() => {
-            loadHeatPoints();
-          }}
-        />
+        <PpsVerificationModal shelter={verifyShelter} onClose={() => setVerifyShelter(null)} />
       </div>
     </motion.div>
   );

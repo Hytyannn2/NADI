@@ -1,11 +1,10 @@
 /**
- * Weather & Geolocation Hook
- * 
- * Fetches current weather conditions and air quality based on the user's GPS
- * location or a manually selected location. Uses a reactive global singleton store
- * so all views (Utama, Bencana, Ambient) stay 100% synchronized in real time.
+ * Weather and the user's position, shared by every screen so they always agree.
+ *
+ * Until GPS answers, or when it is refused, the weather is Kota Bharu's and the label says so.
+ * userLat and userLng then stay null, so nothing is measured from a place the user is not at.
  */
-import { useState, useEffect } from 'react';
+import { useSyncExternalStore } from 'react';
 
 export interface WeatherData {
     temp: number;
@@ -13,6 +12,7 @@ export interface WeatherData {
     humidity: number;
     windSpeed: number;
     rainMm: number;
+    /** From rain, humidity and air pressure only. Not a river level. */
     floodRisk: string;
     weatherCode?: number;
     condition?: string;
@@ -22,219 +22,70 @@ export interface WeatherData {
     pm10: number | null;
 }
 
-// ── Shared Singleton Store ─────────────────────────────────────────
-let globalWeather: WeatherData | null = null; // null = no data, shown as such
-let globalLocationLabel: string = 'Lokasi Semasa';
-let globalUserLat: number | null = null;
-let globalUserLng: number | null = null;
-let globalIsManualOverride: boolean = false;
-let globalIsWeatherLoading: boolean = false;
-let globalLastFetchTime = 0;
-let globalLastLat: number | null = null;
-let globalLastLng: number | null = null;
-let isGeoInitialized = false;
-
-const listeners = new Set<() => void>();
-
-function notifyListeners() {
-    listeners.forEach(fn => fn());
-}
-
-function updateGlobalWeather(data: Partial<{
+interface Store {
+    /** null = no data, shown as such */
     weather: WeatherData | null;
+    isWeatherLoading: boolean;
     locationLabel: string;
     userLat: number | null;
     userLng: number | null;
-    isManualOverride: boolean;
-    isWeatherLoading: boolean;
-}>) {
-    if (data.weather !== undefined) globalWeather = data.weather;
-    if (data.locationLabel !== undefined) globalLocationLabel = data.locationLabel;
-    if (data.userLat !== undefined) globalUserLat = data.userLat;
-    if (data.userLng !== undefined) globalUserLng = data.userLng;
-    if (data.isManualOverride !== undefined) globalIsManualOverride = data.isManualOverride;
-    if (data.isWeatherLoading !== undefined) globalIsWeatherLoading = data.isWeatherLoading;
-    notifyListeners();
 }
 
-async function fetchWeatherAndGeocodeGlobal(lat: number, lng: number, manualLabel?: string, force: boolean = false) {
-    const now = Date.now();
-    // Throttle duplicate fetches within 3 seconds unless forced
-    if (!force && now - globalLastFetchTime < 3000 && globalLastLat === lat && globalLastLng === lng) {
-        return;
-    }
-    globalLastFetchTime = now;
-    globalLastLat = lat;
-    globalLastLng = lng;
+const REFRESH_MS = 120_000;
+// Cards cut long names short, so the warning comes first
+const NO_GPS = { lat: 6.1254, lng: 102.2381, label: 'Tanpa GPS: Kota Bharu' };
+const INITIAL: Store = { weather: null, isWeatherLoading: true, locationLabel: NO_GPS.label, userLat: null, userLng: null };
 
-    updateGlobalWeather({ isWeatherLoading: true, userLat: lat, userLng: lng });
+let store = INITIAL;
+const listeners = new Set<() => void>();
+const update = (change: Partial<Store>) => { store = { ...store, ...change }; listeners.forEach(fn => fn()); };
 
+let lastTurn = 0; // an answer for the place before must not replace the one for the place now
+
+async function refreshWeather() {
+    const turn = ++lastTurn;
+    const { lat, lng } = store.userLat !== null && store.userLng !== null ? { lat: store.userLat, lng: store.userLng } : NO_GPS;
+    update({ isWeatherLoading: true });
+    const res = await fetch(`/api/weather?lat=${lat.toFixed(2)}&lng=${lng.toFixed(2)}`).catch(() => null);
+    const body = res?.ok ? await res.json().catch(() => null) : null;
+    // Failed: show "no data", never the last or a made-up weather
+    if (turn === lastTurn) update({ weather: body?.weather ?? null, isWeatherLoading: false });
+}
+
+/** The name of the area, or null when it is not known. */
+export async function fetchPlaceName(lat: number, lng: number): Promise<string | null> {
     try {
-        const cacheBust = force ? `&t=${now}` : '';
-        const res = await fetch(`/api/weather?lat=${lat}&lng=${lng}${cacheBust}`);
-        const d = await res.json();
-        
-        let newLabel = globalLocationLabel;
-        if (manualLabel) {
-            newLabel = manualLabel;
-        } else if (d.location) {
-            newLabel = d.location;
-        } else if (!globalLocationLabel || globalLocationLabel === 'Lokasi Semasa') {
-            newLabel = `${lat.toFixed(4)}°N, ${lng.toFixed(4)}°E`;
-        }
-
-        updateGlobalWeather({
-            weather: d.weather ?? null, // failed: show "no data", never the last or a made-up weather
-            locationLabel: newLabel,
-            isWeatherLoading: false
-        });
+        const res = await fetch(`/api/places?lat=${lat.toFixed(3)}&lng=${lng.toFixed(3)}`, { signal: AbortSignal.timeout(5000) });
+        return res.ok ? (await res.json()).location : null;
     } catch {
-        updateGlobalWeather({ weather: null, isWeatherLoading: false });
+        return null;
     }
+}
+
+function onPosition({ coords: { latitude, longitude, accuracy } }: GeolocationPosition) {
+    if (accuracy >= 5000) return; // too rough to say which shelter is near
+    const { userLat, userLng } = store;
+    if (userLat !== null && userLng !== null && Math.abs(latitude - userLat) < 0.0015 && Math.abs(longitude - userLng) < 0.0015) return;
+    update({ userLat: latitude, userLng: longitude, locationLabel: 'Lokasi Semasa' });
+    refreshWeather();
+    fetchPlaceName(latitude, longitude).then(name => { if (name && store.userLat === latitude) update({ locationLabel: name }); });
+}
+
+let stop = () => {};
+function start() {
+    refreshWeather();
+    const timer = setInterval(() => { if (document.visibilityState === 'visible') refreshWeather(); }, REFRESH_MS);
+    const watch = navigator.geolocation?.watchPosition(onPosition, () => {}, { enableHighAccuracy: true, maximumAge: 15_000, timeout: 10_000 });
+    return () => { clearInterval(timer); if (watch !== undefined) navigator.geolocation.clearWatch(watch); };
+}
+
+// GPS and polling run only while some screen needs them
+function subscribe(listener: () => void) {
+    listeners.add(listener);
+    if (listeners.size === 1) stop = start();
+    return () => { listeners.delete(listener); if (!listeners.size) stop(); };
 }
 
 export function useWeather() {
-    const [weather, setWeather] = useState<WeatherData | null>(globalWeather);
-    const [isWeatherLoading, setIsWeatherLoading] = useState<boolean>(globalIsWeatherLoading);
-    const [locationLabel, setLocationLabel] = useState<string>(globalLocationLabel);
-    const [userLat, setUserLat] = useState<number | null>(globalUserLat);
-    const [userLng, setUserLng] = useState<number | null>(globalUserLng);
-    const [isManualOverride, setIsManualOverride] = useState<boolean>(globalIsManualOverride);
-
-    // Sync with singleton store
-    useEffect(() => {
-        const sync = () => {
-            setWeather(globalWeather);
-            setIsWeatherLoading(globalIsWeatherLoading);
-            setLocationLabel(globalLocationLabel);
-            setUserLat(globalUserLat);
-            setUserLng(globalUserLng);
-            setIsManualOverride(globalIsManualOverride);
-        };
-        listeners.add(sync);
-        sync();
-        return () => {
-            listeners.delete(sync);
-        };
-    }, []);
-
-    const setManualLocation = (lat: number, lng: number, label: string) => {
-        updateGlobalWeather({ isManualOverride: true, locationLabel: label, userLat: lat, userLng: lng });
-        if (typeof window !== 'undefined') {
-            try {
-                localStorage.setItem('nadi_saved_user_location', JSON.stringify({ lat, lng, label }));
-            } catch (e) {}
-        }
-        fetchWeatherAndGeocodeGlobal(lat, lng, label);
-    };
-
-    const resetToAutoGps = () => {
-        updateGlobalWeather({ isManualOverride: false });
-        if (typeof window !== 'undefined') {
-            try {
-                localStorage.removeItem('nadi_saved_user_location');
-            } catch (e) {}
-        }
-        if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
-            navigator.geolocation.getCurrentPosition((pos) => {
-                const { latitude, longitude } = pos.coords;
-                fetchWeatherAndGeocodeGlobal(latitude, longitude);
-            });
-        }
-    };
-
-    // Initialize GPS / Storage only once globally
-    useEffect(() => {
-        if (isGeoInitialized) return;
-        isGeoInitialized = true;
-
-        // 1. Check saved custom location in localStorage
-        if (typeof window !== 'undefined') {
-            try {
-                const saved = localStorage.getItem('nadi_saved_user_location');
-                if (saved) {
-                    const parsed = JSON.parse(saved);
-                    if (parsed.lat && parsed.lng && parsed.label) {
-                        updateGlobalWeather({
-                            isManualOverride: true,
-                            userLat: parsed.lat,
-                            userLng: parsed.lng,
-                            locationLabel: parsed.label
-                        });
-                        fetchWeatherAndGeocodeGlobal(parsed.lat, parsed.lng, parsed.label);
-                        return;
-                    }
-                }
-            } catch (e) {}
-        }
-
-        // 2. Fetch browser GPS
-        if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
-            navigator.geolocation.getCurrentPosition(
-                (pos) => {
-                    if (globalIsManualOverride) return;
-                    const { latitude, longitude } = pos.coords;
-                    fetchWeatherAndGeocodeGlobal(latitude, longitude);
-                },
-                () => {
-                    if (!globalUserLat) {
-                        fetchWeatherAndGeocodeGlobal(3.1390, 101.6869);
-                    }
-                },
-                { enableHighAccuracy: true, timeout: 5000 }
-            );
-
-            // Watch position updates
-            const watchId = navigator.geolocation.watchPosition(
-                (position) => {
-                    if (globalIsManualOverride) return;
-                    const { latitude, longitude, accuracy } = position.coords;
-                    if (accuracy < 5000) {
-                        if (
-                            globalLastLat !== null &&
-                            globalLastLng !== null &&
-                            Math.abs(latitude - globalLastLat) < 0.0015 &&
-                            Math.abs(longitude - globalLastLng) < 0.0015
-                        ) {
-                            return;
-                        }
-                        fetchWeatherAndGeocodeGlobal(latitude, longitude);
-                    }
-                },
-                () => {},
-                { enableHighAccuracy: true, maximumAge: 15000, timeout: 10000 }
-            );
-
-            // Auto-refresh weather every 2 minutes to keep conditions completely current
-            const pollInterval = setInterval(() => {
-                const lat = globalUserLat || 6.1254;
-                const lng = globalUserLng || 102.2381;
-                fetchWeatherAndGeocodeGlobal(lat, lng, globalIsManualOverride ? globalLocationLabel : undefined, true);
-            }, 120000);
-
-            return () => {
-                clearInterval(pollInterval);
-                navigator.geolocation.clearWatch(watchId);
-                isGeoInitialized = false; // let the next mounted consumer re-arm GPS + polling
-            };
-        }
-    }, []);
-
-    const refreshWeather = async () => {
-        const lat = userLat || 6.1254;
-        const lng = userLng || 102.2381;
-        await fetchWeatherAndGeocodeGlobal(lat, lng, isManualOverride ? locationLabel : undefined, true);
-    };
-
-    return {
-        weather,
-        isWeatherLoading,
-        locationLabel,
-        userLat,
-        userLng,
-        setManualLocation,
-        isManualOverride,
-        resetToAutoGps,
-        refreshWeather,
-    };
+    return { ...useSyncExternalStore(subscribe, () => store, () => INITIAL), refreshWeather };
 }

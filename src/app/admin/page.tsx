@@ -1,119 +1,99 @@
 /**
- * Officer Review Page (/admin)
- *
- * Closes the citizen → officer loop: approve/reject PPS location corrections and
- * verify/resolve/reject Aduan reports, approve/reject dialect corrections. All authorization happens in /api/admin;
- * this page only renders what that API returns for the caller's role.
+ * Officer page (/admin): shelter pins, complaints, dialect words, and hiding bad help or aid posts.
+ * The role check here only decides what to show. The database checks it again on every call.
  */
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
+import useSWR from 'swr';
 import Link from 'next/link';
-import { ArrowLeft, Check, X, MapPin, ShieldCheck, Wrench, History, Languages } from 'lucide-react';
+import { ArrowLeft, Check, EyeOff, X, MapPin, ShieldCheck, Wrench, History, Languages } from 'lucide-react';
 import { useAuth } from '@/src/context/AuthContext';
-import { ALL_KELANTAN_PPS_CENTERS } from '@/src/data/kelantanPpsCenters';
+import { decide, loadOfficerData, type OfficerRole, type Queue, type ReviewAction } from '@/src/lib/db/officer';
+import { messageOf } from '@/src/lib/db/query';
+import { createClient } from '@/src/lib/supabase/client';
 import { haversineKm, formatReportRelative } from '@/src/lib/format';
 
-interface PpsCorrection {
-    id: string; center_name: string; jajahan: string;
-    suggested_lat: number; suggested_lng: number; notes: string | null; created_at: string;
-}
-interface InfraReport {
-    id: string; title: string | null; lat: string; lng: string; status: 'pending' | 'verified';
-    confidence_score: number | null; photo_url: string | null; created_at: string;
-    ai_analysis: { damageType?: string; severityScore?: number; riskAssessment?: string; routingAgency?: string; originalText?: string } | null;
-}
-interface DialectCorrection { id: string; dialect_text: string; correct_meaning: string | null; region: string | null; created_at: string }
-interface AuditEntry { id: string; action: string; target_id: string; changes: { note?: string | null } | null; created_at: string }
-interface AdminData { role: string; pps: PpsCorrection[] | null; infra: InfraReport[] | null; dialect: DialectCorrection[] | null; audit: AuditEntry[] }
-
-const ROLE_LABEL: Record<string, string> = {
+const ROLE_LABEL: Record<OfficerRole, string> = {
     super_admin: 'Super Admin', bencana_officer: 'Pegawai Bencana', infra_officer: 'Pegawai Infra',
 };
 const ACTION_LABEL: Record<string, string> = {
-    PPS_APPROVE: 'Lulus lokasi PPS', PPS_REJECT: 'Tolak lokasi PPS',
-    INFRA_VERIFY: 'Sahkan aduan', INFRA_RESOLVE: 'Aduan selesai', INFRA_REJECT: 'Tolak aduan',
-    DIALECT_APPROVE: 'Lulus pembetulan dialek', DIALECT_REJECT: 'Tolak pembetulan dialek',
+    approve: 'Lulus', reject: 'Tolak', verify: 'Sudah disemak', resolve: 'Selesai', hide: 'Sembunyikan', show: 'Tunjuk semula',
+    accept: 'Terima', release: 'Lepaskan', complete: 'Selesaikan',
+};
+const TABLE_LABEL: Record<string, string> = {
+    shelter_corrections: 'lokasi PPS', reports: 'aduan', dialect_corrections: 'dialek',
+    help_requests: 'permohonan bantuan', aid_posts: 'sumbangan',
 };
 
 const mapsUrl = (lat: number, lng: number) => `https://www.google.com/maps?q=${lat},${lng}`;
 
 export default function AdminPage() {
-    const { session, loading } = useAuth();
-    const [data, setData] = useState<AdminData | null>(null);
-    const [error, setError] = useState<{ status: number; message: string } | null>(null);
+    const { user, loading } = useAuth();
+    const supabase = useMemo(() => createClient(), []);
     const [busyId, setBusyId] = useState<string | null>(null);
 
-    const token = session?.access_token;
+    // The role comes with the sign-in, so a new officer must sign out and in once
+    const claimed = user?.app_metadata?.role as string | undefined;
+    const role = claimed && claimed in ROLE_LABEL ? claimed as OfficerRole : null;
+    const { data, error, mutate } = useSWR(user && role ? ['officer', user.id, role] : null, () => loadOfficerData(supabase, role!));
 
-    const load = useCallback(async () => {
-        if (!token) return;
-        const res = await fetch('/api/admin', { headers: { Authorization: `Bearer ${token}` } });
-        const json = await res.json().catch(() => ({}));
-        if (res.ok) { setData(json); setError(null); }
-        else setError({ status: res.status, message: json.error || 'Ralat tidak diketahui.' });
-    }, [token]);
-
-    useEffect(() => { load(); }, [load]);
-
-    const act = async (queue: 'pps' | 'infra' | 'dialect', id: string, action: string) => {
-        const note = action === 'reject' ? window.prompt('Sebab penolakan (pilihan):') : null;
-        if (note === null && action === 'reject') return; // cancelled
+    const act = async (queue: Queue, id: string, action: ReviewAction) => {
+        const needsReason = action === 'reject' || action === 'hide';
+        const note = needsReason ? window.prompt('Sebab (pilihan):') : null;
+        if (needsReason && note === null) return; // cancelled
         setBusyId(id);
-        const res = await fetch('/api/admin', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify({ queue, id, action, note }),
-        });
-        const json = await res.json().catch(() => ({}));
-        if (!res.ok) window.alert(json.error || 'Tindakan gagal.');
-        await load();
+        try {
+            await decide(supabase, queue, id, action, note || null);
+        } catch (e) {
+            window.alert(`Tindakan tidak berjaya. ${messageOf(e)}`);
+        }
+        await mutate();
         setBusyId(null);
     };
 
     if (loading) return <Shell><p className="text-[var(--text-muted)]">Memuatkan…</p></Shell>;
-    if (!session) return <Shell><Notice title="Sila log masuk" body="Log masuk dengan akaun pegawai di halaman utama, kemudian kembali ke /admin." /></Shell>;
-    if (error?.status === 403) return <Shell><Notice title="Akses ditolak" body="Akaun ini belum dilantik sebagai pegawai. Minta Super Admin melantik anda, kemudian log keluar dan masuk semula." /></Shell>;
-    if (error) return <Shell><Notice title="Ralat" body={error.message} /></Shell>;
-    if (!data) return <Shell><p className="text-[var(--text-muted)]">Memuatkan…</p></Shell>;
+    if (!user) return <Shell><Notice title="Sila log masuk" body="Log masuk dengan akaun pegawai di halaman utama, kemudian kembali ke /admin." /></Shell>;
+    if (!role) return <Shell><Notice title="Akses ditolak" body="Akaun ini belum dilantik sebagai pegawai. Minta Super Admin melantik anda, kemudian log keluar dan masuk semula." /></Shell>;
+    if (error) return <Shell role={role}><Notice title="Data tidak dapat dimuatkan" body={messageOf(error)} /></Shell>;
+    if (!data) return <Shell role={role}><p className="text-[var(--text-muted)]">Memuatkan…</p></Shell>;
 
     return (
-        <Shell role={data.role}>
-            {data.pps && (
-                <Section icon={<MapPin className="w-4 h-4" />} title="Semakan Lokasi PPS" count={data.pps.length}>
-                    {data.pps.length === 0 && <Empty />}
-                    {data.pps.map(p => {
-                        const current = ALL_KELANTAN_PPS_CENTERS.find(c => c.name === p.center_name && c.jajahan === p.jajahan)
-                            ?? ALL_KELANTAN_PPS_CENTERS.find(c => c.name === p.center_name);
-                        const offsetM = current ? Math.round(haversineKm(current.lat, current.lng, p.suggested_lat, p.suggested_lng) * 1000) : null;
-                        // Other citizens who pinned this centre within 50 m of the same spot
-                        const agreeing = data.pps!.filter(o => o.center_name === p.center_name
-                            && haversineKm(o.suggested_lat, o.suggested_lng, p.suggested_lat, p.suggested_lng) <= 0.05).length;
+        <Shell role={role}>
+            {data.pins && (
+                <Section icon={<MapPin className="w-4 h-4" />} title="Semakan Lokasi PPS" count={data.pins.length}>
+                    {data.pins.length === 0 && <Empty />}
+                    {data.pins.map(p => {
+                        const current = p.shelter;
+                        const offsetM = current ? Math.round(haversineKm(current.lat, current.lng, p.lat, p.lng) * 1000) : null;
+                        // Other citizens who pinned this shelter within 50 m of the same spot
+                        const agreeing = data.pins!.filter(o => o.shelter_id === p.shelter_id
+                            && haversineKm(o.lat, o.lng, p.lat, p.lng) <= 0.05).length;
                         return (
                             <Card key={p.id}>
                                 <div className="flex flex-wrap items-start justify-between gap-2">
                                     <div>
-                                        <h3 className="font-bold">{p.center_name}</h3>
-                                        <p className="text-xs text-[var(--text-muted)]">{p.jajahan} · {formatReportRelative(p.created_at)}</p>
+                                        <h3 className="font-bold">{current?.name ?? 'PPS tidak dikenali'}</h3>
+                                        <p className="text-xs text-[var(--text-muted)]">{current?.district} · {formatReportRelative(p.created_at)}</p>
                                     </div>
                                     {agreeing > 1 && <Pill tone="success">{agreeing} cadangan sepadan</Pill>}
                                 </div>
                                 <div className="grid sm:grid-cols-2 gap-2 text-sm">
                                     <div className="rounded-lg bg-[var(--bg-subtle)] p-2.5">
-                                        <p className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] font-bold">Lokasi semasa {current && !current.isExact && '(anggaran)'}</p>
+                                        <p className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] font-bold">Lokasi semasa {current && !current.is_exact && '(anggaran)'}</p>
                                         {current
                                             ? <a className="text-[var(--accent)] underline" href={mapsUrl(current.lat, current.lng)} target="_blank" rel="noopener noreferrer">{current.lat.toFixed(5)}, {current.lng.toFixed(5)}</a>
                                             : <span className="text-[var(--text-muted)]">Tiada dalam set data</span>}
                                     </div>
                                     <div className="rounded-lg bg-[var(--bg-subtle)] p-2.5">
                                         <p className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] font-bold">Cadangan warga {offsetM !== null && `· ${offsetM} m dari semasa`}</p>
-                                        <a className="text-[var(--accent)] underline" href={mapsUrl(p.suggested_lat, p.suggested_lng)} target="_blank" rel="noopener noreferrer">{p.suggested_lat.toFixed(5)}, {p.suggested_lng.toFixed(5)}</a>
+                                        <a className="text-[var(--accent)] underline" href={mapsUrl(p.lat, p.lng)} target="_blank" rel="noopener noreferrer">{p.lat.toFixed(5)}, {p.lng.toFixed(5)}</a>
                                     </div>
                                 </div>
                                 {p.notes && <p className="text-sm text-[var(--text-secondary)]">“{p.notes}”</p>}
                                 <Actions busy={busyId === p.id} buttons={[
-                                    { label: 'Luluskan', tone: 'success', onClick: () => act('pps', p.id, 'approve') },
-                                    { label: 'Tolak', tone: 'danger', onClick: () => act('pps', p.id, 'reject') },
+                                    { label: 'Luluskan', tone: 'success', onClick: () => act('shelter_corrections', p.id, 'approve') },
+                                    { label: 'Tolak', tone: 'danger', onClick: () => act('shelter_corrections', p.id, 'reject') },
                                 ]} />
                             </Card>
                         );
@@ -121,44 +101,59 @@ export default function AdminPage() {
                 </Section>
             )}
 
-            {data.infra && (
-                <Section icon={<Wrench className="w-4 h-4" />} title="Triage Aduan" count={data.infra.length}>
-                    {data.infra.length === 0 && <Empty />}
-                    {data.infra.map(r => {
+            {data.posts && (
+                <Section icon={<EyeOff className="w-4 h-4" />} title="Bantuan Jiran & Sumbangan" count={data.posts.length}>
+                    {data.posts.length === 0 && <Empty />}
+                    {data.posts.map(p => (
+                        <Card key={p.id}>
+                            <p className="text-xs text-[var(--text-muted)]">{TABLE_LABEL[p.queue]} · {p.area} · {formatReportRelative(p.created_at)}</p>
+                            <p className="text-sm break-words"><b>{p.name}</b>: {p.text}</p>
+                            <Actions busy={busyId === p.id} buttons={[
+                                { label: 'Sembunyikan', tone: 'danger', onClick: () => act(p.queue, p.id, 'hide') },
+                            ]} />
+                        </Card>
+                    ))}
+                </Section>
+            )}
+
+            {data.reports && (
+                <Section icon={<Wrench className="w-4 h-4" />} title="Semakan Aduan" count={data.reports.length}>
+                    {data.reports.length === 0 && <Empty />}
+                    {data.reports.map(r => {
                         const ai = r.ai_analysis;
-                        const lat = Number(r.lat), lng = Number(r.lng);
                         return (
                             <Card key={r.id}>
                                 <div className="flex flex-wrap items-start justify-between gap-2">
                                     <div className="min-w-0">
-                                        <h3 className="font-bold break-words">{r.title || ai?.damageType || 'Aduan Infrastruktur'}</h3>
+                                        <h3 className="font-bold break-words">{r.title || ai?.damage || 'Aduan'}</h3>
                                         <p className="text-xs text-[var(--text-muted)]">
                                             {formatReportRelative(r.created_at)}
-                                            {ai?.routingAgency && ` · ${ai.routingAgency}`}
-                                            {ai?.severityScore && ` · Keterukan ${ai.severityScore}/5`}
+                                            {r.agency && ` · ${r.agency}`}
+                                            {r.severity !== null && ` · Tahap ${r.severity}/5 (anggaran AI)`}
                                         </p>
                                     </div>
-                                    <Pill tone={r.status === 'verified' ? 'success' : 'muted'}>{r.status === 'verified' ? 'Disahkan' : 'Dalam Semakan'}</Pill>
+                                    <Pill tone={r.status === 'verified' ? 'success' : 'muted'}>{r.status === 'verified' ? 'Disemak' : 'Belum disemak'}</Pill>
                                 </div>
                                 <div className="flex gap-3">
-                                    {r.photo_url && (
+                                    {r.photo && (
                                         // eslint-disable-next-line @next/next/no-img-element
-                                        <img src={r.photo_url} alt="Gambar aduan" className="w-24 h-24 object-cover rounded-lg shrink-0 border border-[var(--border-default)]" />
+                                        <img src={r.photo} alt="Gambar aduan" className="w-24 h-24 object-cover rounded-lg shrink-0 border border-[var(--border-default)]" />
                                     )}
                                     <div className="text-sm text-[var(--text-secondary)] space-y-1 min-w-0">
-                                        {ai?.originalText && <p className="break-words">“{ai.originalText}”</p>}
-                                        {ai?.riskAssessment && <p className="break-words">{ai.riskAssessment}</p>}
-                                        {lat && lng ? <a className="text-[var(--accent)] underline" href={mapsUrl(lat, lng)} target="_blank" rel="noopener noreferrer">{lat.toFixed(5)}, {lng.toFixed(5)}</a> : null}
+                                        {r.original_text && <p className="break-words">“{r.original_text}”</p>}
+                                        {(r.user_correction || ai?.meaning) && <p className="break-words">{r.user_correction ? 'Pembetulan pelapor' : 'Maksud menurut AI'}: {r.user_correction || ai?.meaning}</p>}
+                                        {ai?.photo_description && <p className="break-words">AI nampak: {ai.photo_description}</p>}
+                                        <a className="text-[var(--accent)] underline" href={mapsUrl(r.lat, r.lng)} target="_blank" rel="noopener noreferrer">{r.lat.toFixed(5)}, {r.lng.toFixed(5)}</a>
                                     </div>
                                 </div>
                                 <Actions busy={busyId === r.id} buttons={r.status === 'pending'
                                     ? [
-                                        { label: 'Sahkan', tone: 'success', onClick: () => act('infra', r.id, 'verify') },
-                                        { label: 'Tolak', tone: 'danger', onClick: () => act('infra', r.id, 'reject') },
+                                        { label: 'Tandakan Disemak', tone: 'success', onClick: () => act('reports', r.id, 'verify') },
+                                        { label: 'Tolak', tone: 'danger', onClick: () => act('reports', r.id, 'reject') },
                                     ]
                                     : [
-                                        { label: 'Tandakan Selesai', tone: 'success', onClick: () => act('infra', r.id, 'resolve') },
-                                        { label: 'Tolak', tone: 'danger', onClick: () => act('infra', r.id, 'reject') },
+                                        { label: 'Tandakan Selesai', tone: 'success', onClick: () => act('reports', r.id, 'resolve') },
+                                        { label: 'Tolak', tone: 'danger', onClick: () => act('reports', r.id, 'reject') },
                                     ]} />
                             </Card>
                         );
@@ -166,16 +161,16 @@ export default function AdminPage() {
                 </Section>
             )}
 
-            {data.dialect && (
-                <Section icon={<Languages className="w-4 h-4" />} title="Pembetulan Dialek" count={data.dialect.length}>
-                    {data.dialect.length === 0 && <Empty />}
-                    {data.dialect.map(d => (
+            {data.words && (
+                <Section icon={<Languages className="w-4 h-4" />} title="Pembetulan Dialek" count={data.words.length}>
+                    {data.words.length === 0 && <Empty />}
+                    {data.words.map(d => (
                         <Card key={d.id}>
-                            <p className="text-xs text-[var(--text-muted)]">{d.region || 'kelantan'} · {formatReportRelative(d.created_at)}</p>
-                            <p className="text-sm break-words"><b>“{d.dialect_text}”</b> → {d.correct_meaning}</p>
+                            <p className="text-xs text-[var(--text-muted)]">{d.region} · {formatReportRelative(d.created_at)}</p>
+                            <p className="text-sm break-words"><b>“{d.dialect_text}”</b> → {d.meaning}</p>
                             <Actions busy={busyId === d.id} buttons={[
-                                { label: 'Luluskan', tone: 'success', onClick: () => act('dialect', d.id, 'approve') },
-                                { label: 'Tolak', tone: 'danger', onClick: () => act('dialect', d.id, 'reject') },
+                                { label: 'Luluskan', tone: 'success', onClick: () => act('dialect_corrections', d.id, 'approve') },
+                                { label: 'Tolak', tone: 'danger', onClick: () => act('dialect_corrections', d.id, 'reject') },
                             ]} />
                         </Card>
                     ))}
@@ -185,14 +180,22 @@ export default function AdminPage() {
             <Section icon={<History className="w-4 h-4" />} title="Log Audit" count={data.audit.length}>
                 {data.audit.length === 0 && <Empty />}
                 <ul className="text-sm divide-y divide-[var(--border-subtle)]">
-                    {data.audit.map(a => (
+                    {data.audit.map((a, i) => (
                         <li key={a.id} className="py-2 flex flex-wrap justify-between gap-2">
                             <span>
-                                <b>{ACTION_LABEL[a.action] || a.action}</b>
+                                <b>{ACTION_LABEL[a.action] ?? a.action} {TABLE_LABEL[a.target_table] ?? a.target_table}</b>
                                 <span className="text-[var(--text-muted)] font-mono text-xs"> #{a.target_id.slice(0, 8)}</span>
-                                {a.changes?.note && <span className="text-[var(--text-secondary)]"> — {a.changes.note}</span>}
+                                {a.details?.note && <span className="text-[var(--text-secondary)]"> ({a.details.note})</span>}
                             </span>
-                            <span className="text-xs text-[var(--text-muted)]">{formatReportRelative(a.created_at)}</span>
+                            <span className="flex items-center gap-3 text-xs text-[var(--text-muted)]">
+                                {/* A hidden post leaves every list, so its log entry is the way back. Newest entry first. */}
+                                {a.action === 'hide' && data.audit.findIndex(b => b.target_id === a.target_id) === i && (
+                                    <button type="button" disabled={busyId === a.target_id} onClick={() => act(a.target_table as Queue, a.target_id, 'show')} className="underline text-[var(--accent)]">
+                                        Tunjuk semula
+                                    </button>
+                                )}
+                                {formatReportRelative(a.created_at)}
+                            </span>
                         </li>
                     ))}
                 </ul>
@@ -201,7 +204,7 @@ export default function AdminPage() {
     );
 }
 
-function Shell({ role, children }: { role?: string; children: React.ReactNode }) {
+function Shell({ role, children }: { role?: OfficerRole; children: React.ReactNode }) {
     return (
         <div className="h-full overflow-y-auto bg-[var(--bg-base)] text-[var(--text-primary)]">
             <div className="max-w-4xl mx-auto px-4 py-6 space-y-6">
@@ -215,7 +218,7 @@ function Shell({ role, children }: { role?: string; children: React.ReactNode })
                             <p className="text-xs text-[var(--text-muted)]">Setiap tindakan direkodkan dalam log audit.</p>
                         </div>
                     </div>
-                    {role && <Pill tone="accent">{ROLE_LABEL[role] || role}</Pill>}
+                    {role && <Pill tone="accent">{ROLE_LABEL[role]}</Pill>}
                 </header>
                 {children}
             </div>

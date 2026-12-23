@@ -1,7 +1,7 @@
 {
-  "name": "NADI — Malaysia Civic OS & Emergency Response",
+  "name": "NADI — Platform Komuniti & Respons Bencana",
   "short_name": "NADI",
-  "description": "Malaysia's AI-powered civic infrastructure & disaster response operating system.",
+  "description": "Aduan kawasan, senarai pusat pemindahan dan bantuan untuk Kelantan. Projek pelajar, bukan aplikasi kerajaan.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#09090b",

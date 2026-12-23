@@ -8,7 +8,7 @@ export function formatReportRelative(dateInput?: string | number | Date, isMs = 
     const d = new Date(dateInput);
     if (isNaN(d.getTime())) return fallback;
     const diffSec = Math.floor((Date.now() - d.getTime()) / 1000);
-    if (diffSec < 45) return isMs ? 'Baru sahaja' : 'Just now';
+    if (diffSec < 60) return isMs ? 'Baru sahaja' : 'Just now';
     const diffMin = Math.floor(diffSec / 60);
     if (diffMin < 60) return isMs ? `${diffMin} minit lalu` : `${diffMin}m ago`;
     const diffHours = Math.floor(diffMin / 60);

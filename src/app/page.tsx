@@ -7,13 +7,18 @@
 "use client";
 
 import { useState, useEffect, useMemo, type CSSProperties } from 'react';
-import { AlertTriangle, Home, Heart, Bell, LogOut, Users, Map, X, Shield, Settings, Calendar, ClipboardList, ShoppingBag, Siren, Volume2, CheckCircle2 } from 'lucide-react';
+import useSWR from 'swr';
+import { AlertTriangle, Home, Heart, Bell, LogOut, Map, X, Shield, Settings, Calendar, ClipboardList, ShoppingBag, Siren } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useAuth } from '@/src/context/AuthContext';
 import { useLanguage } from '@/src/context/LanguageContext';
 import { useTheme } from '@/src/context/ThemeContext';
 
 import { useGreeting } from '@/src/hooks/useGreeting';
+import { listNotices } from '@/src/lib/db/flood';
+import { messageOf } from '@/src/lib/db/query';
+import { formatReportRelative } from '@/src/lib/format';
+import { createClient } from '@/src/lib/supabase/client';
 
 // Module Views
 import AuthView from '@/src/views/AuthView';
@@ -38,36 +43,15 @@ export default function App() {
   // Auth and Theme Contexts
   const { user, loading, signOut } = useAuth();
   const { t } = useLanguage();
-  const { isNotificationAllowed, playAlertSound } = useTheme();
+  const { isNotificationAllowed } = useTheme();
 
   // Hooks
   const greeting = useGreeting();
 
-  // Dynamic Notifications with category & quiet hours filtering
-  const [notificationsList, setNotificationsList] = useState<Array<{
-    id: string;
-    category: 'aduan' | 'bantuan' | 'komuniti' | 'disaster';
-    title: string;
-    desc: string;
-    time: string;
-    urgent?: boolean;
-    distanceKm?: number;
-  }>>([]);
-
-  useEffect(() => {
-    fetch('/api/notifications')
-      .then(res => res.json())
-      .then(data => {
-        if (data.success && Array.isArray(data.notifications)) {
-          setNotificationsList(data.notifications);
-        }
-      })
-      .catch(() => {});
-  }, []);
-
-  const visibleNotifications = useMemo(() => {
-    return notificationsList.filter(n => isNotificationAllowed(n.category, n.distanceKm));
-  }, [notificationsList, isNotificationAllowed]);
+  const supabase = useMemo(() => createClient(), []);
+  const { data: notices, error: noticesError } = useSWR('notices', () => listNotices(supabase), { refreshInterval: 5 * 60_000 });
+  // Flood notices always show; the rest follow the quiet hours and category settings
+  const visibleNotices = (notices ?? []).filter(n => isNotificationAllowed(n.kind === 'flood' ? 'disaster' : 'komuniti'));
 
   // === UI State ===
   const [activeTab, setActiveTab] = useState<TabId>('utama');
@@ -133,7 +117,7 @@ export default function App() {
     <div className="h-screen w-screen fixed inset-0 flex flex-col transition-colors duration-300 overflow-hidden font-sans" style={{ background: 'var(--bg-base)', color: 'var(--text-primary)' }}>
 
       {/* === Overlays === */}
-      <AnimatePresence>{showHeatMap && <CivicHeatMap onClose={() => setShowHeatMap(false)} />}</AnimatePresence>
+      <AnimatePresence>{showHeatMap && <CivicHeatMap onClose={() => setShowHeatMap(false)} onOpenBencana={() => { setShowHeatMap(false); setActiveTab('bencana'); }} />}</AnimatePresence>
 
 
       {/* === Main App Shell === */}
@@ -199,7 +183,7 @@ export default function App() {
                   className="relative p-2.5 sm:p-3 rounded-xl transition-colors hover:opacity-70" style={{ background: 'var(--bg-subtle)' }} title="Notifikasi"
                 >
                   <Bell className="w-5 h-5" style={{ color: 'var(--text-secondary)' }} />
-                  {visibleNotifications.length > 0 && (
+                  {visibleNotices.length > 0 && (
                     <span className="absolute top-2 right-2 w-2 h-2 bg-red-500 rounded-full animate-pulse" />
                   )}
                 </button>
@@ -238,46 +222,42 @@ export default function App() {
                     <p className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>{t('header.notifications')}</p>
                   </div>
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full" style={{ background: 'var(--accent-muted)', color: 'var(--accent)' }}>
-                    {visibleNotifications.length} Aktif
+                    {noticesError ? '–' : visibleNotices.length} Aktif
                   </span>
                 </div>
                 
                 <div className="max-h-72 overflow-y-auto no-scrollbar divide-y" style={{ borderColor: 'var(--border-default)' }}>
-                  {visibleNotifications.length > 0 ? (
-                    visibleNotifications.map(n => {
-                      const meta = n.category === 'disaster'
-                        ? { icon: Siren, color: '#EF4444' }
-                        : n.category === 'bantuan'
-                        ? { icon: Heart, color: '#10B981' }
-                        : n.category === 'aduan'
-                        ? { icon: CheckCircle2, color: '#C5A367' }
-                        : { icon: Users, color: '#8B5CF6' };
-                      const Icon = meta.icon;
+                  {noticesError ? (
+                    <p role="alert" className="px-4 py-8 text-center text-sm text-red-400">Notis tidak dapat dimuatkan. {messageOf(noticesError)}</p>
+                  ) : visibleNotices.length > 0 ? (
+                    visibleNotices.map(n => {
+                      const isFlood = n.kind === 'flood';
+                      const color = isFlood ? '#EF4444' : '#8B5CF6';
+                      const Icon = isFlood ? Siren : Bell;
                       return (
                         <div key={n.id} className="p-3 hover:bg-white/[0.02] transition-colors flex items-start gap-2.5">
-                          <div className="p-2 rounded-xl shrink-0 mt-0.5" style={{ background: `${meta.color}20`, color: meta.color }}>
+                          <div className="p-2 rounded-xl shrink-0 mt-0.5" style={{ background: `${color}20`, color }}>
                             <Icon className="w-4 h-4" />
                           </div>
                           <div className="flex-1 min-w-0">
-                            <div className="flex items-center justify-between">
-                              <p className="text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>{n.title}</p>
-                              <span className="text-[9px] shrink-0" style={{ color: 'var(--text-muted)' }}>{n.time}</span>
-                            </div>
-                            <p className="text-[11px] leading-snug mt-0.5 line-clamp-2" style={{ color: 'var(--text-secondary)' }}>{n.desc}</p>
-                            {n.urgent && (
-                              <button onClick={() => playAlertSound('siren')}
-                                className="mt-1.5 px-2 py-1 rounded-lg text-[9px] font-bold flex items-center gap-1 bg-red-500/10 text-red-500 border border-red-500/20 hover:bg-red-500/20 transition-colors cursor-pointer">
-                                <Volume2 className="w-3 h-3" /> Uji Siren Bencana
-                              </button>
-                            )}
+                            <p className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>{n.title}</p>
+                            <p className="text-[11px] leading-snug mt-0.5" style={{ color: 'var(--text-secondary)' }}>{n.body}</p>
+                            <p className="text-[10px] mt-1" style={{ color: 'var(--text-muted)' }}>
+                              Sumber: {n.source_url
+                                ? <a href={n.source_url} target="_blank" rel="noopener noreferrer" className="underline">{n.source_name}</a>
+                                : n.source_name}
+                              {n.district && ` · ${n.district}`} · {formatReportRelative(n.starts_at)}
+                            </p>
                           </div>
                         </div>
                       );
                     })
                   ) : (
                     <div className="px-4 py-8 text-center">
-                      <p className="text-sm font-medium" style={{ color: 'var(--text-muted)' }}>Tiada notifikasi</p>
-                      <p className="text-[10px] mt-1" style={{ color: 'var(--text-muted)' }}>Mungkin disenyapkan oleh Waktu Senyap (DND) atau Tetapan Kategori.</p>
+                      <p className="text-sm font-medium" style={{ color: 'var(--text-muted)' }}>{notices ? 'Tiada notis' : 'Memuatkan notis...'}</p>
+                      {notices && notices.length > 0 && (
+                        <p className="text-[10px] mt-1" style={{ color: 'var(--text-muted)' }}>{notices.length} notis disenyapkan oleh Waktu Senyap atau tetapan kategori.</p>
+                      )}
                     </div>
                   )}
                 </div>

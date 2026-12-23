@@ -11,7 +11,6 @@ import { useAuth } from '@/src/context/AuthContext';
 import pkg from '@/package.json';
 import { useLanguage } from '@/src/context/LanguageContext';
 import { useWeather } from '@/src/hooks/useWeather';
-import { useLiveSensor } from '@/src/hooks/useLiveSensor';
 import { sound } from '@/src/lib/audio/soundEffects';
 import {
     CloudRain, AlertTriangle, Heart,
@@ -26,17 +25,6 @@ export default function DashboardView() {
     const { user } = useAuth();
     const { t } = useLanguage();
     const { weather, isWeatherLoading, locationLabel } = useWeather();
-
-    // BME280 temp/humidity from the default sensor node (8s poll, paused while tab hidden)
-    const sensorData = useLiveSensor({ intervalMs: 8000 });
-
-    const isBmeOnline = Boolean(sensorData.is_online && (sensorData.temperature_c !== null || sensorData.humidity_pct !== null));
-    const effectiveTemp = (sensorData.is_online && sensorData.temperature_c !== null)
-        ? Math.round(sensorData.temperature_c * 10) / 10
-        : (weather ? Math.round(weather.temp) : '--');
-    const effectiveHumidity = (sensorData.is_online && sensorData.humidity_pct !== null)
-        ? Math.round(sensorData.humidity_pct * 10) / 10
-        : (weather ? weather.humidity : '--');
 
     const userName = user?.user_metadata?.full_name || user?.email?.split('@')[0] || 'Warga';
 
@@ -155,16 +143,9 @@ export default function DashboardView() {
                                 </span>
                             </div>
                             <div className="flex items-center gap-1.5 flex-wrap">
-                                {isBmeOnline ? (
-                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1">
-                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                                        BME280 On-Site
+                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${weather ? 'bg-blue-500/15 text-blue-300 border-blue-500/30' : 'bg-zinc-800 text-zinc-200 border-zinc-600'}`}>
+                                        {weather ? 'Model cuaca' : 'TIADA DATA CUACA'}
                                     </span>
-                                ) : (
-                                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${weather ? 'bg-blue-500/15 text-blue-300 border-blue-500/30' : 'bg-zinc-800 text-zinc-200 border-zinc-600'}`}>
-                                        {weather ? 'API Satelit (Fallback)' : 'TIADA DATA CUACA'}
-                                    </span>
-                                )}
                                 {weather?.condition && (
                                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-zinc-800/80 text-zinc-300 border border-zinc-700">
                                         {weather.condition}
@@ -180,13 +161,13 @@ export default function DashboardView() {
                                 </div>
                                 <div>
                                     <div className="text-2xl font-bold" style={{ color: 'var(--text-primary)' }}>
-                                        {effectiveTemp}°C
+                                        {weather ? `${weather.temp}°C` : '--'}
                                     </div>
                                     <div className="text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>
                                         {weather ? `Rasa seperti ${Math.round(weather.feelsLike)}°C` : 'Cuaca belum dapat dimuatkan. Ini tidak bermaksud selamat.'}
-                                        {(weather || isBmeOnline) && (
+                                        {weather && (
                                             <span className="text-[9px] opacity-75 ml-1.5 font-normal">
-                                                · {isBmeOnline ? 'Sensor IoT Langsung' : 'Model Satelit Open-Meteo'}
+                                                · Open-Meteo (dikira oleh model)
                                             </span>
                                         )}
                                     </div>
@@ -198,7 +179,7 @@ export default function DashboardView() {
                                     <div className="flex items-center gap-2" title="Kelembapan Udara">
                                         <Droplets className="w-3.5 h-3.5" style={{ color: 'var(--info)' }} />
                                         <span className="text-[10px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                                            {effectiveHumidity}% <span className="text-[9px] font-normal opacity-70">{isBmeOnline ? 'BME' : 'Lembap'}</span>
+                                            {weather.humidity}% <span className="text-[9px] font-normal opacity-70">Lembap</span>
                                         </span>
                                     </div>
                                     <div className="flex items-center gap-2" title="Kelajuan Angin">

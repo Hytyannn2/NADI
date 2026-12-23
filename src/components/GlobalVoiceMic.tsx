@@ -222,6 +222,7 @@ export default function GlobalVoiceMic({ onTranscript, currentText = '', size = 
                             });
 
                             const data = await res.json();
+                            if (!res.ok) throw new Error(data.error);
                             const transcriptText = data.text ? data.text.trim() : '';
 
                             if (data.success && transcriptText && !isWhisperHallucination(transcriptText)) {

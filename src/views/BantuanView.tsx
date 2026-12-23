@@ -1,13 +1,13 @@
 /**
- * Social Welfare & Volunteer Opportunities View
- * 
- * Displays verified Malaysian government aid programs (STR, SARA, eKasih, MAIK),
- * zero-dependency client-side eligibility checking, and volunteer missions.
+ * Aid and neighbour help.
+ *
+ * Official programs come from a hand-written list (src/data/aidPrograms.ts); goods and help
+ * requests come from residents. Neighbour help is not a rescue channel: danger to life goes to 999.
  */
 'use client';
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { MapPin, Loader2, Phone, Plus, X, Search, Clock, Users, Package, ChevronDown, CheckCircle, AlertTriangle, HandHeart, Briefcase, Trash2, ExternalLink, Globe, Calendar, UserCheck, MessageCircle, Filter, Landmark, Building, Utensils, Baby, Pill, Shirt, Truck, Sparkles, Check } from 'lucide-react';
+import { MapPin, Loader2, Phone, Plus, X, Search, Clock, Users, Package, ChevronDown, CheckCircle, AlertTriangle, HandHeart, Trash2, ExternalLink, Globe, MessageCircle, Filter, Landmark, Building, Utensils, Baby, Pill, Shirt, Truck, Sparkles, Check } from 'lucide-react';
 
 const COMMUNITY_CATEGORIES = [
     {
@@ -50,67 +50,53 @@ const COMMUNITY_CATEGORIES = [
 import { motion, AnimatePresence } from 'motion/react';
 import { CardSkeleton, AidCardSkeleton } from '@/src/components/ui/Skeleton';
 import VolunteerChat from '@/src/components/VolunteerChat';
-import { useTheme } from '@/src/context/ThemeContext';
 import { useLanguage } from '@/src/context/LanguageContext';
 import { useAuth } from '@/src/context/AuthContext';
 import { useDebounce } from '@/src/hooks/useDebounce';
-import { evaluateAllEligibility, type EligibilityResult } from '@/src/utils/eligibilityEngine';
+import { checkEligibility, type AidProgram, type EligibilityResult } from '@/src/utils/eligibilityEngine';
 import useSWR from 'swr';
+import { AID_PROGRAMS, VOLUNTEER_PORTALS } from '@/src/data/aidPrograms';
+import { createClient } from '@/src/lib/supabase/client';
+import { formatReportRelative } from '@/src/lib/format';
+import { messageOf } from '@/src/lib/db/query';
+import { deleteAidPost, listAidPosts, markAidFulfilled, postAid, type AidPost } from '@/src/lib/db/aid';
+import {
+    acceptHelpRequest, askForHelp, cancelHelpRequest, completeHelpRequest, listHelpRequests, releaseHelpRequest,
+    type HelpRequest,
+} from '@/src/lib/db/help';
 
-// Key is a URL, or [url, accessToken] for routes that show more to signed-in users
-const fetcher = (key: string | [string, string | undefined]) => {
-    const [url, token] = Array.isArray(key) ? key : [key, undefined];
-    return fetch(url, token ? { headers: { Authorization: `Bearer ${token}` } } : undefined).then(res => res.json());
-};
+/** One card in the list: an official program, or something a resident offers. */
+type AidItem = AidProgram & { post?: AidPost };
 
-interface AidProgram {
-    id: string;
-    name: string;
-    provider: string;
-    type: 'government' | 'ngo' | 'community' | 'zakat';
-    description: string;
-    eligibility: string;
-    status: 'active' | 'upcoming' | 'closed';
-    deadline?: string;
-    location: string;
-    url?: string;
+const postToItem = (post: AidPost): AidItem => ({
+    id: post.id,
+    name: `${post.kind === 'offer' ? 'Sumbangan' : 'Permohonan'}: ${post.title}`,
+    provider: post.display_name,
+    type: 'community',
+    description: post.description,
+    eligibility: `Kategori: ${post.category}\nHubungi: ${post.contact || 'Tiada nombor diberi'}`,
+    status: post.is_fulfilled ? 'closed' : 'active',
+    location: post.area,
+    post,
+});
+
+/** A WhatsApp link needs the country code; a contact that is not a phone number gets no link. */
+function whatsappUrl(contact: string | null): string | undefined {
+    const digits = (contact ?? '').replace(/\D/g, '').replace(/^0/, '60');
+    return digits.length >= 9 && digits.length <= 15 ? `https://wa.me/${digits}` : undefined;
 }
 
-interface VolunteerOpportunity {
-    id: string;
-    title: string;
-    organization: string;
-    category: string;
-    description: string;
-    location: string;
-    commitment: string;
-    spots: number;
-    url: string;
-    urgency: 'high' | 'medium' | 'low';
-    startDate: string;
-}
+const VERDICT: Record<string, string> = { true: 'Memenuhi syarat asas', maybe: 'Mungkin layak', false: 'Tidak memenuhi syarat' };
+const STATUS_LABEL = { active: 'Dibuka', upcoming: 'Akan datang', closed: 'Selesai' };
+const PRIORITY_LABEL = { low: 'Tidak mendesak', medium: 'Perlu segera', high: 'Mendesak', critical: 'Sangat mendesak' };
+const EMPTY_JOB_FORM = { name: '', need: '', area: '', phone: '', priority: 'medium' as HelpRequest['priority'], tools: '', people: '' };
+const EMPTY_AID_FORM = { poster: '', title: '', description: '', location: '', category: 'Makanan Asas', contact: '' };
 
-interface VolunteerJob {
-    id: string;
-    name: string;
-    dist: string;
-    req: string;
-    status: 'open' | 'accepted' | 'banned';
-    bounty: number;
-    area: string;
-    priority: 'High' | 'Medium' | 'Low';
-    posted_by?: string;
-    accepted_by?: string | null;
-    tools_needed?: string;
-    pax_needed?: number;
-    tools?: string;
-    pax?: number | null;
-    created_at?: string;
-}
+const HELP_BUTTON = 'inline-flex items-center gap-1.5 min-h-11 px-3 rounded-xl text-xs font-bold border active:scale-95 transition-all';
+const HELP_BUTTON_STYLE = { color: 'var(--accent)', borderColor: 'var(--border-default)' };
 
 export default function BantuanView() {
-    const { t, lang } = useLanguage();
-    const { applyLocationPrecision, locationPrecision } = useTheme();
+    const { t } = useLanguage();
     const [activeTab, setActiveTab] = useState<'programs' | 'volunteer'>(() => {
         if (typeof window !== 'undefined') {
             const saved = localStorage.getItem('nadi_bantuan_active_tab');
@@ -130,37 +116,38 @@ export default function BantuanView() {
     const [filterType, setFilterType] = useState<'all' | 'government' | 'ngo' | 'zakat' | 'community'>('all');
     const [filterEligStatus, setFilterEligStatus] = useState<'all' | 'eligible' | 'maybe' | 'not_eligible'>('all');
     const [sortBy, setSortBy] = useState<'default' | 'name_asc' | 'name_desc' | 'provider_asc' | 'provider_desc' | 'match_desc' | 'match_asc'>('name_asc');
-    const [volFilterCategory, setVolFilterCategory] = useState<string>('all');
 
     // Debounced search query (300ms)
     const debouncedSearchQuery = useDebounce(searchQuery, 300);
 
     // Toast alert state
-    const [toastMessage, setToastMessage] = useState<{title: string, desc: string} | null>(null);
-    const showToast = (title: string, desc: string) => {
-        setToastMessage({ title, desc });
-        setTimeout(() => setToastMessage(null), 3000);
+    const [toastMessage, setToastMessage] = useState<{ title: string; desc: string; isError: boolean } | null>(null);
+    const showToast = (title: string, desc: string, isError = false) => {
+        setToastMessage({ title, desc, isError });
+        setTimeout(() => setToastMessage(null), isError ? 6000 : 3000);
     };
 
-    // Geolocation and SWR program fetching
-    const [userLoc, setUserLoc] = useState<{ lat: number, lng: number } | null>(null);
-    useEffect(() => {
-        if (typeof navigator !== 'undefined' && navigator.geolocation) {
-            navigator.geolocation.getCurrentPosition(
-                (pos) => {
-                    const adjusted = applyLocationPrecision(pos.coords.latitude, pos.coords.longitude);
-                    setUserLoc({ lat: adjusted.lat, lng: adjusted.lng });
-                },
-                (err) => console.log('Geolocation unavailable/denied:', err),
-                { enableHighAccuracy: locationPrecision === 'high' }
-            );
-        }
-    }, [applyLocationPrecision, locationPrecision]);
+    const { user } = useAuth();
+    const supabase = useMemo(() => createClient(), []);
+    const { data: posts, error: postsError, mutate: reloadPosts } = useSWR(
+        ['aid-posts', user?.id ?? null], () => listAidPosts(supabase, Boolean(user)));
+    const { data: helpRequests, error: helpError, mutate: reloadHelp } = useSWR(
+        user ? ['help-requests', user.id] : null, () => listHelpRequests(supabase, user!.id), { refreshInterval: 60_000 });
+    const items = useMemo<AidItem[]>(() => [...AID_PROGRAMS, ...(posts ?? []).map(postToItem)], [posts]);
 
-    const programsUrl = userLoc ? `/api/bantuan/programs?lat=${userLoc.lat}&lng=${userLoc.lng}&lang=${lang}` : `/api/bantuan/programs?lang=${lang}`;
-    const { session } = useAuth();
-    const { data: programsData, isLoading: programsLoading, mutate: mutatePrograms } = useSWR([programsUrl, session?.access_token], fetcher, { revalidateOnFocus: false });
-    const aidPrograms: AidProgram[] = programsData?.programs || [];
+    /** Runs one action, then says plainly whether it worked. */
+    const attempt = async (action: () => Promise<unknown>, title: string, desc: string, reload: () => unknown): Promise<boolean> => {
+        try {
+            await action();
+            showToast(title, desc);
+            return true;
+        } catch (e) {
+            showToast('Tidak berjaya', messageOf(e), true);
+            return false;
+        } finally {
+            reload();
+        }
+    };
 
     // Community Mutual Aid Modal State (Offers & Donations)
     const [showCommunityModal, setShowCommunityModal] = useState(false);
@@ -168,15 +155,7 @@ export default function BantuanView() {
     const [isCategoryDropdownOpen, setIsCategoryDropdownOpen] = useState(false);
     const [customCategory, setCustomCategory] = useState('');
     const categoryDropdownRef = useRef<HTMLDivElement>(null);
-    const [communityForm, setCommunityForm] = useState({
-        poster: '',
-        type: 'offer' as const,
-        title: '',
-        description: '',
-        location: '',
-        category: 'Makanan Asas',
-        contact: '',
-    });
+    const [communityForm, setCommunityForm] = useState(EMPTY_AID_FORM);
 
     // Close category dropdown on click outside or Escape key
     useEffect(() => {
@@ -202,172 +181,77 @@ export default function BantuanView() {
 
     // AI Eligibility Matcher modal states
     const [showAIMatcher, setShowAIMatcher] = useState(false);
-    const [isMatching, setIsMatching] = useState(false);
     const [profile, setProfile] = useState({ age: '', income: '', status: 'Bekerja', dependents: '0' });
     const [matchResults, setMatchResults] = useState<Record<string, EligibilityResult>>({});
 
-    // Volunteer opportunities (nationwide from API)
-    const { data: volData, isLoading: volLoading, mutate: mutateVolOpportunities } = useSWR(activeTab === 'volunteer' ? `/api/bantuan/volunteers?lang=${lang}` : null, fetcher, { revalidateOnFocus: false });
-    const volOpportunities: VolunteerOpportunity[] = volData?.opportunities || [];
-    const volPortals: VolunteerOpportunity[] = volData?.portals || [];
-
-    const [volSearchQuery, setVolSearchQuery] = useState('');
-    const debouncedVolSearchQuery = useDebounce(volSearchQuery, 300);
-
-    // Local P2P SOS Volunteering
-    const { data: localJobsData, isLoading: localJobsLoading, mutate: mutateLocalJobs } = useSWR(activeTab === 'volunteer' ? '/api/bencana/jobs' : null, fetcher);
-    const localJobs: VolunteerJob[] = localJobsData?.jobs || [];
     const [showJobForm, setShowJobForm] = useState(false);
-    const [selectedProgram, setSelectedProgram] = useState<AidProgram | null>(null);
+    const [selectedProgram, setSelectedProgram] = useState<AidItem | null>(null);
     const [isSubmittingJob, setIsSubmittingJob] = useState(false);
-    const [jobForm, setJobForm] = useState({ name: '', req: '', dist: '', area: '', phone: '', priority: 'Medium', tools: '', pax: '' });
+    const [jobForm, setJobForm] = useState(EMPTY_JOB_FORM);
 
-    const { user } = useAuth();
-
-    // Lock background scroll when modal is open and pre-fill name
+    // Lock background scroll while a modal is open
     useEffect(() => {
-        if (showJobForm || selectedProgram || showCommunityModal) {
-            document.body.style.overflow = 'hidden';
-            if (showJobForm && !jobForm.name && user?.user_metadata?.full_name) {
-                setJobForm(prev => ({ ...prev, name: user.user_metadata.full_name }));
-            }
-            if (showCommunityModal && !communityForm.poster && user?.user_metadata?.full_name) {
-                setCommunityForm(prev => ({ ...prev, poster: user.user_metadata.full_name }));
-            }
-        } else {
-            document.body.style.overflow = '';
-        }
+        document.body.style.overflow = showJobForm || selectedProgram || showCommunityModal ? 'hidden' : '';
         return () => { document.body.style.overflow = ''; };
-    }, [showJobForm, selectedProgram, showCommunityModal, user]);
-    const [chatJob, setChatJob] = useState<{ id: string; name: string } | null>(null);
+    }, [showJobForm, selectedProgram, showCommunityModal]);
+
+    const accountName: string = user?.user_metadata?.full_name ?? '';
+    const openJobForm = () => {
+        setJobForm(prev => ({ ...prev, name: prev.name || accountName }));
+        setShowJobForm(true);
+    };
+    const openCommunityForm = () => {
+        setCommunityForm(prev => ({ ...prev, poster: prev.poster || accountName }));
+        setShowCommunityModal(true);
+    };
+
+    const [chatJob, setChatJob] = useState<HelpRequest | null>(null);
 
     const handleCreateCommunityRequest = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!communityForm.title.trim() || !communityForm.description.trim() || !communityForm.location.trim()) {
-            showToast('Ralat', 'Sila lengkapkan tajuk, penerangan, dan lokasi bantuan.');
-            return;
-        }
-
-        if (communityForm.category === 'Lain-lain' && !customCategory.trim()) {
-            showToast('Perhatian', 'Sila nyatakan jenis barangan bagi pilihan "Lain-lain".');
-            return;
-        }
-
-        const resolvedCategory = communityForm.category === 'Lain-lain'
-            ? `Lain-lain (${customCategory.trim()})`
-            : communityForm.category;
-
+        const isOther = communityForm.category === 'Lain-lain';
         setIsSubmittingCommunity(true);
-        try {
-            const res = await fetch('/api/bantuan/requests', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    poster: communityForm.poster.trim() || user?.user_metadata?.full_name || 'Warga Prihatin',
-                    type: 'offer',
-                    title: communityForm.title.trim(),
-                    description: communityForm.description.trim(),
-                    location: communityForm.location.trim(),
-                    category: resolvedCategory,
-                    contact: communityForm.contact.trim(),
-                }),
-            });
-            const data = await res.json();
-            if (data.success) {
-                showToast('Berjaya!', 'Sumbangan komuniti telah berjaya disiarkan.');
-                setShowCommunityModal(false);
-                setCustomCategory('');
-                setIsCategoryDropdownOpen(false);
-                setCommunityForm({
-                    poster: '',
-                    type: 'offer',
-                    title: '',
-                    description: '',
-                    location: '',
-                    category: 'Makanan Asas',
-                    contact: '',
-                });
-                if (mutatePrograms) mutatePrograms();
-            } else {
-                showToast('Gagal', data.error || 'Ralat semasa menyiarkan sumbangan.');
-            }
-        } catch {
-            showToast('Ralat', 'Gagal berhubung dengan pelayan. Sila cuba lagi.');
-        } finally {
-            setIsSubmittingCommunity(false);
-        }
-    };
-
-    const handleAcceptJob = async (jobId: string) => {
-        try {
-            const res = await fetch('/api/bencana/jobs', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'accept', jobId }),
-            });
-            const data = await res.json();
-            if (data.success) {
-                mutateLocalJobs({ ...localJobsData, jobs: localJobs.map(j => j.id === jobId ? { ...j, status: 'accepted', accepted_by: user?.id } : j) }, false);
-                showToast('Tugasan Diterima', `Anda telah bersetuju untuk membantu: ${localJobs.find(j => j.id === jobId)?.name}`);
-            } else {
-                showToast('Perhatian', data.error || 'Gagal menerima tugasan.');
-            }
-        } catch {
-            showToast('Ralat', 'Gagal menerima tugasan. Sila cuba lagi.');
-        }
-    };
-
-    const handleCancelJob = async (jobId: string) => {
-        if (!confirm(t('bencana.cancel_confirm') || 'Adakah anda pasti ingin membatalkan permohonan bantuan ini?')) return;
-        try {
-            const res = await fetch('/api/bencana/jobs', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'cancel', jobId }),
-            });
-            const data = await res.json();
-            if (data.success) {
-                mutateLocalJobs({ ...localJobsData, jobs: localJobs.filter(j => j.id !== jobId) }, false);
-                showToast('Dibatalkan', 'Permohonan bantuan telah berjaya dibatalkan.');
-            } else {
-                showToast('Ralat', data.error || 'Gagal membatalkan permohonan.');
-            }
-        } catch {
-            showToast('Ralat', 'Gagal membatalkan permohonan. Sila cuba lagi.');
-        }
+        const saved = await attempt(() => postAid(supabase, {
+            kind: 'offer',
+            display_name: communityForm.poster.trim(),
+            title: communityForm.title.trim(),
+            description: communityForm.description.trim(),
+            area: communityForm.location.trim(),
+            category: isOther ? `Lain-lain (${customCategory.trim()})` : communityForm.category,
+            contact: communityForm.contact.trim() || null,
+        }), 'Disiarkan', 'Sumbangan anda sudah ada dalam senarai.', reloadPosts);
+        setIsSubmittingCommunity(false);
+        if (!saved) return;
+        setShowCommunityModal(false);
+        setCustomCategory('');
+        setIsCategoryDropdownOpen(false);
+        setCommunityForm(EMPTY_AID_FORM);
     };
 
     const handleSubmitJob = async (e: React.FormEvent) => {
         e.preventDefault();
-        // The name field shows the account name until it is edited, so send what the person sees
-        const name = jobForm.name || user?.user_metadata?.full_name;
-        if (!name || !jobForm.req) return;
         setIsSubmittingJob(true);
-        try {
-            const res = await fetch('/api/bencana/jobs', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'submit', ...jobForm, name }),
-            });
-            const data = await res.json();
-            if (data.success) {
-                mutateLocalJobs();
-                setShowJobForm(false);
-                setJobForm({ name: '', req: '', dist: '', area: '', phone: '', priority: 'Medium', tools: '', pax: '' });
-                showToast('Permohonan Disimpan', 'Jiran boleh melihatnya di senarai. Bahaya nyawa: telefon 999.');
-            } else {
-                showToast('Ralat', data.error || 'Gagal menghantar permohonan.');
-            }
-        } catch {
-            showToast('Ralat', 'Gagal menghantar permohonan. Sila cuba lagi.');
-        } finally {
-            setIsSubmittingJob(false);
-        }
+        const saved = await attempt(() => askForHelp(supabase, {
+            display_name: jobForm.name.trim(),
+            need: jobForm.need.trim(),
+            area: jobForm.area.trim(),
+            phone: jobForm.phone.trim(),
+            tools_needed: jobForm.tools.trim() || null,
+            people_needed: jobForm.people ? Number(jobForm.people) : null,
+            priority: jobForm.priority,
+        }), 'Permohonan Disimpan', 'Jiran boleh melihatnya di senarai. Bahaya nyawa: telefon 999.', reloadHelp);
+        setIsSubmittingJob(false);
+        if (!saved) return;
+        setShowJobForm(false);
+        setJobForm(EMPTY_JOB_FORM);
     };
 
+    // Each of these changes something for the other person too, so ask before doing it
+    const confirmThen = (question: string, ...rest: Parameters<typeof attempt>) => { if (confirm(question)) void attempt(...rest); };
+
     const priorityColor = (p: string) => {
-        if (p === 'High') return 'text-red-400 bg-red-500/10 border-red-500/20';
-        if (p === 'Medium') return 'text-orange-400 bg-orange-500/10 border-orange-500/20';
+        if (p === 'high' || p === 'critical') return 'text-red-400 bg-red-500/10 border-red-500/20';
+        if (p === 'medium') return 'text-orange-400 bg-orange-500/10 border-orange-500/20';
         return 'text-zinc-400 bg-zinc-800/50 border-zinc-700/50';
     };
 
@@ -379,31 +263,15 @@ export default function BantuanView() {
         community: 'bg-amber-500/15 text-amber-300 border-amber-400/30 shadow-[0_0_12px_rgba(245,158,11,0.15)]',
     };
 
-    const urgencyStyles: Record<string, { bg: string; text: string; label: string }> = {
-        high: { bg: 'var(--danger-muted)', text: 'var(--danger)', label: ' Urgent' },
-        medium: { bg: 'rgba(217,119,6,0.08)', text: 'var(--warning)', label: ' Active' },
-        low: { bg: 'var(--success-muted)', text: 'var(--success)', label: ' Open' },
-    };
-
-    const categoryIcons: Record<string, string> = {
-        disaster_relief: '',
-        education: '',
-        environment: '',
-        healthcare: '',
-        community: '',
-        elderly_care: '',
-        animal_welfare: '',
-        youth: '',
-    };
-
-    const filteredPrograms = aidPrograms
+    const rank = (item: AidItem) => ({ true: 3, maybe: 2, false: 1 })[String(matchResults[item.id]?.isEligible)] ?? 0;
+    const filteredPrograms = items
         .filter(a => {
             const matchesType = filterType === 'all' || a.type === filterType;
             const matchObj = matchResults[a.id];
             const matchesElig = filterEligStatus === 'all'
                 ? true
                 : filterEligStatus === 'eligible'
-                ? matchObj?.isEligible === true
+                ? Boolean(matchObj?.isEligible)
                 : filterEligStatus === 'maybe'
                 ? matchObj?.isEligible === 'maybe'
                 : matchObj?.isEligible === false;
@@ -422,44 +290,24 @@ export default function BantuanView() {
             if (sortBy === 'name_desc') return b.name.localeCompare(a.name);
             if (sortBy === 'provider_asc') return a.provider.localeCompare(b.provider);
             if (sortBy === 'provider_desc') return b.provider.localeCompare(a.provider);
-            if (sortBy === 'match_desc') {
-                const scoreA = matchResults[a.id]?.matchScore ?? (matchResults[a.id]?.isEligible === true ? 100 : 0);
-                const scoreB = matchResults[b.id]?.matchScore ?? (matchResults[b.id]?.isEligible === true ? 100 : 0);
-                return scoreB - scoreA;
-            }
-            if (sortBy === 'match_asc') {
-                const scoreA = matchResults[a.id]?.matchScore ?? (matchResults[a.id]?.isEligible === true ? 100 : 0);
-                const scoreB = matchResults[b.id]?.matchScore ?? (matchResults[b.id]?.isEligible === true ? 100 : 0);
-                return scoreA - scoreB;
-            }
+            if (sortBy === 'match_desc') return rank(b) - rank(a);
+            if (sortBy === 'match_asc') return rank(a) - rank(b);
             return 0;
         });
 
-    const filteredVolunteers = volOpportunities.filter(v =>
-        (volFilterCategory === 'all' || v.category === volFilterCategory) &&
-        (debouncedVolSearchQuery.trim() === '' ||
-            v.title.toLowerCase().includes(debouncedVolSearchQuery.toLowerCase()) ||
-            v.organization.toLowerCase().includes(debouncedVolSearchQuery.toLowerCase()) ||
-            v.location.toLowerCase().includes(debouncedVolSearchQuery.toLowerCase()))
-    );
-
+    const programUrl = selectedProgram?.post
+        ? (selectedProgram.post.is_fulfilled || selectedProgram.post.is_mine ? undefined : whatsappUrl(selectedProgram.post.contact))
+        : selectedProgram?.url;
     const openUrl = (url?: string) => {
         if (url) window.open(url, '_blank', 'noopener,noreferrer');
     };
 
     const handleAIMatch = (e: React.FormEvent) => {
         e.preventDefault();
-        setIsMatching(true);
-        try {
-            const results = evaluateAllEligibility(profile, aidPrograms);
-            setMatchResults(results);
-            setShowAIMatcher(false);
-            showToast('Semakan Selesai', 'Kelayakan bantuan anda telah dikemas kini serta-merta.');
-        } catch {
-            alert('Gagal menyemak kelayakan. Sila cuba lagi.');
-        } finally {
-            setIsMatching(false);
-        }
+        const person = { age: Number(profile.age), income: Number(profile.income), status: profile.status, dependents: Number(profile.dependents) || 0 };
+        setMatchResults(Object.fromEntries(AID_PROGRAMS.map(p => [p.id, checkEligibility(person, p)])));
+        setShowAIMatcher(false);
+        showToast('Semakan Selesai', 'Ini semakan awal sahaja. Agensi yang membuat keputusan.');
     };
 
     const activeCategoryObj = COMMUNITY_CATEGORIES.find(c => c.id === communityForm.category) || COMMUNITY_CATEGORIES[0];
@@ -471,9 +319,10 @@ export default function BantuanView() {
             <AnimatePresence>
                 {toastMessage && (
                     <motion.div initial={{ opacity: 0, y: -20, x: '-50%' }} animate={{ opacity: 1, y: 0, x: '-50%' }} exit={{ opacity: 0, y: -20, x: '-50%' }}
-                        className="fixed top-6 left-1/2 z-[9999] bg-[#10B981]/10 border border-[#10B981]/30 backdrop-blur-md px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-3 min-w-[300px]"
+                        role={toastMessage.isError ? 'alert' : 'status'}
+                        className={`fixed top-6 left-1/2 z-[10000] border backdrop-blur-md px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-3 min-w-[300px] ${toastMessage.isError ? 'bg-red-950/90 border-red-500/60' : 'bg-emerald-950/90 border-[#10B981]/40'}`}
                     >
-                        <CheckCircle className="w-5 h-5 text-[#10B981]" />
+                        {toastMessage.isError ? <AlertTriangle className="w-5 h-5 shrink-0 text-red-400" /> : <CheckCircle className="w-5 h-5 shrink-0 text-[#10B981]" />}
                         <div>
                             <p className="text-sm font-bold text-white">{toastMessage.title}</p>
                             <p className="text-[10px] text-zinc-300">{toastMessage.desc}</p>
@@ -514,23 +363,22 @@ export default function BantuanView() {
                                 </p>
                             </div>
                             <form onSubmit={handleSubmitJob} className="space-y-4">
-                                {[
-                                    { key: 'name', placeholder: 'e.g. Keluarga Ibrahim', label: t('bencana.household'), required: true, defaultValue: user?.user_metadata?.full_name || '' },
-                                    { key: 'phone', placeholder: 'e.g. 012-3456789', label: 'Phone Number (Compulsory)', required: true },
-                                    { key: 'req', placeholder: 'e.g. Mud cleanup, furniture moving', label: t('bencana.help_needed'), required: true },
-                                    { key: 'dist', placeholder: 'e.g. 500m from main road', label: t('bencana.distance'), required: false },
-                                    { key: 'area', placeholder: 'e.g. Taman Sri Putra, Kota Bharu', label: t('bencana.area'), required: false },
-                                    { key: 'tools', placeholder: 'e.g. Chainsaw, Boots, Ropes (Optional)', label: 'Tools Needed (Optional)', required: false },
-                                    { key: 'pax', placeholder: 'e.g. 5', label: 'Volunteers Needed (Optional)', required: false },
-                                ].map(f => (
-                                    <div key={f.key}>
-                                        <label className="text-[9px] font-bold uppercase tracking-widest mb-1.5 block" style={{ color: 'var(--text-muted)' }}>{f.label}</label>
+                                {([
+                                    { key: 'name', placeholder: 'cth: Keluarga Ibrahim', label: t('bencana.household'), required: true, minLength: 1, maxLength: 80 },
+                                    { key: 'phone', type: 'tel', placeholder: 'cth: 012-3456789', label: 'No. telefon (hanya sukarelawan yang menerima akan nampak)', required: true, maxLength: 20, pattern: '\\+?[0-9][0-9 \\-]{6,18}', title: 'Nombor telefon sahaja, contohnya 012-3456789' },
+                                    { key: 'need', placeholder: 'cth: Cuci lumpur, angkat perabot', label: t('bencana.help_needed'), required: true, minLength: 3, maxLength: 1000 },
+                                    { key: 'area', placeholder: 'cth: Taman Sri Putra, Kota Bharu', label: t('bencana.area'), required: true, minLength: 2, maxLength: 150 },
+                                    { key: 'tools', placeholder: 'cth: Gergaji, but, tali', label: 'Alat diperlukan (pilihan)', maxLength: 300 },
+                                    { key: 'people', type: 'number', placeholder: 'cth: 5', label: 'Bilangan sukarelawan (pilihan)', min: 1, max: 100 },
+                                ] as const).map(({ key, label, ...input }) => (
+                                    <div key={key}>
+                                        <label htmlFor={`help-${key}`} className="text-[9px] font-bold uppercase tracking-widest mb-1.5 block" style={{ color: 'var(--text-muted)' }}>{label}</label>
                                         <input
-                                            type={f.key === 'pax' ? 'number' : 'text'}
-                                            value={jobForm[f.key as keyof typeof jobForm] || f.defaultValue || ''}
-                                            onChange={e => setJobForm(prev => ({ ...prev, [f.key]: e.target.value }))}
-                                            placeholder={f.placeholder}
-                                            required={f.required}
+                                            id={`help-${key}`}
+                                            type="text"
+                                            {...input}
+                                            value={jobForm[key]}
+                                            onChange={e => setJobForm(prev => ({ ...prev, [key]: e.target.value }))}
                                             className="w-full rounded-xl px-4 py-3 text-sm outline-none transition-colors"
                                             style={{ background: 'var(--bg-subtle)', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }}
                                         />
@@ -538,16 +386,15 @@ export default function BantuanView() {
                                 ))}
 
                                 <div>
-                                    <label className="text-[9px] font-bold uppercase tracking-widest mb-1.5 block" style={{ color: 'var(--text-muted)' }}>Priority Level</label>
+                                    <label htmlFor="help-priority" className="text-[9px] font-bold uppercase tracking-widest mb-1.5 block" style={{ color: 'var(--text-muted)' }}>Tahap keperluan</label>
                                     <select
+                                        id="help-priority"
                                         value={jobForm.priority}
-                                        onChange={e => setJobForm(prev => ({ ...prev, priority: e.target.value }))}
+                                        onChange={e => setJobForm(prev => ({ ...prev, priority: e.target.value as HelpRequest['priority'] }))}
                                         className="w-full rounded-xl px-4 py-3 text-sm outline-none transition-colors appearance-none"
                                         style={{ background: 'var(--bg-subtle)', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }}
                                     >
-                                        <option value="Low">Low (Non-urgent cleanup)</option>
-                                        <option value="Medium">Medium (Needs help soon)</option>
-                                        <option value="High">High (Urgent assistance required)</option>
+                                        {(['low', 'medium', 'high'] as const).map(p => <option key={p} value={p}>{PRIORITY_LABEL[p]}</option>)}
                                     </select>
                                 </div>
 
@@ -557,7 +404,7 @@ export default function BantuanView() {
                                     className="w-full mt-4 flex items-center justify-center gap-2 py-4 rounded-xl font-bold uppercase tracking-widest text-xs transition-all active:scale-95 disabled:opacity-50"
                                     style={{ background: 'var(--accent)', color: 'var(--text-on-accent)' }}
                                 >
-                                    {isSubmittingJob ? <Loader2 className="w-5 h-5 animate-spin" /> : <><Plus className="w-5 h-5" /> Submit Request</>}
+                                    {isSubmittingJob ? <Loader2 className="w-5 h-5 animate-spin" /> : <><Plus className="w-5 h-5" /> Hantar Permohonan</>}
                                 </button>
                             </form>
                         </motion.div>
@@ -567,7 +414,7 @@ export default function BantuanView() {
 
             {/* Volunteer Chat Overlay */}
             <AnimatePresence>
-                {chatJob && <VolunteerChat jobId={chatJob.id} jobName={chatJob.name} onClose={() => setChatJob(null)} />}
+                {chatJob && <VolunteerChat requestId={chatJob.id} title={chatJob.display_name} onClose={() => setChatJob(null)} />}
             </AnimatePresence>
 
             {/* === STANDARDIZED HEADER === */}
@@ -590,18 +437,18 @@ export default function BantuanView() {
             >
                 <div className="rounded-2xl p-4 text-center" style={{ background: 'var(--success-light)', border: '1px solid var(--border-default)' }}>
                     <Package className="w-4 h-4 mx-auto mb-2" style={{ color: 'var(--success)' }} />
-                    <p className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>{aidPrograms.filter(a => a.status === 'active').length}</p>
+                    <p className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>{AID_PROGRAMS.filter(a => a.status === 'active').length}</p>
                     <p className="text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>{t('bantuan.active_aid')}</p>
                 </div>
                 <div className="rounded-2xl p-4 text-center" style={{ background: 'var(--bg-card)', border: '1px solid var(--border-default)' }}>
                     <Globe className="w-4 h-4 mx-auto mb-2" style={{ color: 'var(--accent)' }} />
-                    <p className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>{volOpportunities.length}</p>
-                    <p className="text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>{t('bantuan.volunteer')}</p>
+                    <p className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>{helpRequests?.filter(r => r.status === 'open').length ?? '–'}</p>
+                    <p className="text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>Jiran perlu bantuan</p>
                 </div>
                 <div className="rounded-2xl p-4 text-center" style={{ background: 'var(--bg-card)', border: '1px solid var(--border-default)' }}>
                     <HandHeart className="w-4 h-4 mx-auto mb-2" style={{ color: 'var(--warning)' }} />
-                    <p className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>{volOpportunities.reduce((sum, v) => sum + (v.spots || 0), 0)}</p>
-                    <p className="text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>{t('bantuan.open_spots')}</p>
+                    <p className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>{posts?.filter(post => !post.is_fulfilled).length ?? '–'}</p>
+                    <p className="text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>Sumbangan warga</p>
                 </div>
             </motion.div>
 
@@ -667,8 +514,8 @@ export default function BantuanView() {
                                             <option value="provider_desc">{t('sort.provider_desc') || 'Agensi (Z - A)'}</option>
                                             {Object.keys(matchResults).length > 0 && (
                                                 <>
-                                                    <option value="match_desc">{t('sort.match_desc') || 'Skor Kelayakan (Tertinggi)'}</option>
-                                                    <option value="match_asc">{t('sort.match_asc') || 'Skor Kelayakan (Terendah)'}</option>
+                                                    <option value="match_desc">{t('sort.match_desc') || 'Paling layak dahulu'}</option>
+                                                    <option value="match_asc">{t('sort.match_asc') || 'Paling layak kemudian'}</option>
                                                 </>
                                             )}
                                         </select>
@@ -772,7 +619,7 @@ export default function BantuanView() {
                                         </div>
                                     </div>
                                     <button
-                                        onClick={() => setShowCommunityModal(true)}
+                                        onClick={openCommunityForm}
                                         className="px-5 py-3 rounded-2xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-zinc-950 font-black text-xs transition-all shadow-md shrink-0 flex items-center gap-2 cursor-pointer self-start md:self-auto active:scale-95 hover:shadow-amber-500/25"
                                     >
                                         <Plus className="w-4 h-4 stroke-[3]" />
@@ -781,7 +628,16 @@ export default function BantuanView() {
                                 </div>
                             )}
 
-                            {programsLoading ? (
+                            <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                                Senarai program disusun oleh pasukan NADI. Kadar dan syarat boleh berubah: semak di portal rasmi sebelum memohon.
+                            </p>
+                            {postsError && (
+                                <p role="alert" className="text-xs rounded-xl p-3 border border-red-500/40 bg-red-500/10 text-[color:var(--text-primary)]">
+                                    Sumbangan warga tidak dapat dimuatkan. {messageOf(postsError)}
+                                </p>
+                            )}
+
+                            {filterType === 'community' && !posts && !postsError ? (
                                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                                     <AidCardSkeleton />
                                     <AidCardSkeleton />
@@ -891,11 +747,10 @@ export default function BantuanView() {
                                                                 </div>
                                                                 <button
                                                                     type="submit"
-                                                                    disabled={isMatching}
                                                                     className="w-full py-2.5 rounded-xl text-xs font-bold uppercase tracking-widest flex items-center justify-center gap-2 mt-2"
                                                                     style={{ background: 'var(--accent)', color: 'var(--text-on-accent)' }}
                                                                 >
-                                                                    {isMatching ? <><Loader2 className="w-4 h-4 animate-spin" /> Menyemak...</> : 'Semak Kelayakan'}
+                                                                    Semak Kelayakan
                                                                 </button>
                                                             </form>
                                                         </div>
@@ -925,7 +780,7 @@ export default function BantuanView() {
                                                     <div className="flex items-center gap-2">
                                                         <span className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>Keputusan Kelayakan Aktif</span>
                                                         <span className="text-[9px] font-bold px-2 py-0.5 rounded-full" style={{ background: 'var(--accent-muted)', color: 'var(--accent)' }}>
-                                                            {Object.values(matchResults).filter((m) => m.isEligible).length} Layak
+                                                            {Object.values(matchResults).filter((m) => m.isEligible !== false).length} mungkin layak
                                                         </span>
                                                     </div>
                                                     <p className="text-[10px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
@@ -964,7 +819,7 @@ export default function BantuanView() {
                                                                 <span className={`text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-lg border ${typeColors[aid.type]}`}>{aid.type}</span>
                                                                 <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-lg"
                                                                     style={{ background: aid.status === 'active' ? 'var(--success-muted)' : 'var(--accent-muted)', color: aid.status === 'active' ? 'var(--success)' : 'var(--accent)' }}
-                                                                >{aid.status}</span>
+                                                                >{STATUS_LABEL[aid.status]}</span>
                                                             </div>
                                                             <div className="w-7 h-7 rounded-lg flex items-center justify-center transition-all bg-white/5 group-hover:bg-[#C5A367] group-hover:text-black">
                                                                 <ExternalLink className="w-3.5 h-3.5" />
@@ -977,23 +832,9 @@ export default function BantuanView() {
                                                         {match && (
                                                             <div className={`mb-3 p-2.5 rounded-xl border ${match.isEligible === true ? 'bg-green-500/10 border-green-500/20' : match.isEligible === false ? 'bg-red-500/10 border-red-500/20' : 'bg-orange-500/10 border-orange-500/20'}`}>
                                                                 <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider mb-1" style={{ color: match.isEligible === true ? '#10B981' : match.isEligible === false ? '#EF4444' : '#F59E0B' }}>
-                                                                    <span>{match.isEligible === true ? ' LAYAK' : match.isEligible === false ? ' TIDAK LAYAK' : ' MUNGKIN LAYAK'}</span>
-                                                                    {match.matchScore != null && (
-                                                                        <span className="font-mono text-[9px] px-1.5 py-0.5 rounded bg-zinc-800 text-amber-400">
-                                                                            {match.matchScore}% Match
-                                                                        </span>
-                                                                    )}
+                                                                    <span>{VERDICT[String(match.isEligible)]}</span>
                                                                 </div>
                                                                 <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-primary)' }}>{match.reason}</p>
-                                                                {match.matchedCriteria && match.matchedCriteria.length > 0 && (
-                                                                    <div className="flex flex-wrap gap-1 mt-2">
-                                                                        {match.matchedCriteria.map((c: string, ci: number) => (
-                                                                            <span key={ci} className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-medium">
-                                                                                 {c}
-                                                                            </span>
-                                                                        ))}
-                                                                    </div>
-                                                                )}
                                                             </div>
                                                         )}
 
@@ -1039,7 +880,7 @@ export default function BantuanView() {
                                 <div className="flex items-center justify-between mb-4">
                                     <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>Bantuan Jiran</p>
                                     <button
-                                        onClick={() => setShowJobForm(true)}
+                                        onClick={openJobForm}
                                         className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-[9px] font-bold uppercase tracking-widest active:scale-95 transition-all"
                                         style={{ background: 'var(--danger-muted)', color: 'var(--danger)', border: '1px solid var(--danger)' }}
                                     >
@@ -1047,76 +888,91 @@ export default function BantuanView() {
                                     </button>
                                 </div>
 
-                                {localJobsLoading ? (
+                                {/* An older list stays: a volunteer may need the phone number on it */}
+                                {helpError && (
+                                    <p role="alert" className="mb-4 text-xs rounded-xl p-3 border border-red-500/40 bg-red-500/10 text-[color:var(--text-primary)]">
+                                        {helpRequests ? 'Senarai ini mungkin sudah lama.' : 'Senarai permohonan tidak dapat dimuatkan.'} {messageOf(helpError)} Bahaya nyawa: telefon 999.
+                                    </p>
+                                )}
+                                {!helpRequests ? !helpError && (
                                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                                         <CardSkeleton />
                                         <CardSkeleton />
                                         <CardSkeleton />
                                     </div>
-                                ) : localJobs.length === 0 ? (
-                                    <div className="text-center py-8 rounded-3xl text-[10px] font-bold uppercase tracking-widest" style={{ color: 'var(--text-muted)', border: '1px dashed var(--border-default)' }}>
-                                        {t('vol.no_sos')}
+                                ) : helpRequests.length === 0 ? (
+                                    <div className="text-center py-8 rounded-3xl text-xs font-bold" style={{ color: 'var(--text-muted)', border: '1px dashed var(--border-default)' }}>
+                                        Tiada permohonan bantuan jiran sekarang
                                     </div>
                                 ) : (
                                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                                        {localJobs.map((job) => (
+                                        {helpRequests.map(r => (
                                             <div
-                                                key={job.id}
-                                                className="p-4 rounded-2xl border transition-all"
+                                                key={r.id}
+                                                className="p-4 rounded-2xl border transition-all space-y-2"
                                                 style={{ background: 'var(--bg-card)', border: '1px solid var(--border-default)' }}
                                             >
-                                                <div className="flex items-start justify-between">
-                                                    <div className="flex-1 min-w-0">
-                                                        <h4 className="text-sm font-bold mb-1" style={{ color: 'var(--text-primary)' }}>{job.name}</h4>
-                                                        <div className="flex items-center gap-2 text-[9px] font-bold tracking-widest uppercase mb-2 flex-wrap">
-                                                            <span className="flex items-center gap-1.5 px-2 py-1 rounded" style={{ background: 'var(--bg-subtle)', color: 'var(--text-muted)', border: '1px solid var(--border-default)' }}>
-                                                                <MapPin className="w-3.5 h-3.5" /> {job.dist}
-                                                            </span>
-                                                            <span style={{ color: 'var(--danger)' }}>{job.req}</span>
-                                                        </div>
-                                                        <span className={`text-[8px] px-2 py-1 rounded-md font-bold uppercase tracking-widest border ${priorityColor(job.priority)}`}>
-                                                            {job.priority} Priority
-                                                        </span>
-                                                    </div>
-                                                    <div className="flex flex-col items-end gap-2 ml-3 shrink-0">
-                                                        {job.status === 'open' ? (
-                                                            Boolean(user?.id && job.posted_by && user.id === job.posted_by) ? (
-                                                                <div className="flex flex-col items-end gap-1.5">
-                                                                    <span className="text-[8px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                                                                        Permohonan Anda
-                                                                    </span>
-                                                                    <button
-                                                                        onClick={() => handleCancelJob(job.id)}
-                                                                        className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[8px] font-bold tracking-widest uppercase transition-all text-red-400/80 hover:text-red-400 hover:bg-red-500/10 border border-red-500/20 active:scale-95"
-                                                                        title="Padam permohonan ini"
-                                                                    >
-                                                                        <Trash2 className="w-3 h-3" /> Batal
-                                                                    </button>
-                                                                </div>
-                                                            ) : (
-                                                                <button
-                                                                    onClick={() => handleAcceptJob(job.id)}
-                                                                    className="px-4 py-2 rounded-xl text-[9px] font-bold tracking-widest uppercase transition-all shadow-lg active:scale-95"
-                                                                    style={{ background: 'var(--accent-muted)', color: 'var(--accent)', border: '1px solid var(--border-default)' }}
-                                                                >
-                                                                    Accept<br />
-                                                                    <span className="text-[8px] opacity-70 font-normal">+{job.bounty} pts</span>
-                                                                </button>
-                                                            )
-                                                        ) : (
-                                                            <div className="flex flex-col items-end gap-2">
-                                                                <div className="flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-widest px-3 py-1.5 rounded-xl" style={{ background: 'var(--bg-subtle)', color: 'var(--text-muted)', border: '1px solid var(--border-default)' }}>
-                                                                    <CheckCircle className="w-3.5 h-3.5 opacity-70" /> Secured
-                                                                </div>
-                                                                <button onClick={() => setChatJob({ id: job.id, name: job.name })}
-                                                                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[8px] font-bold tracking-widest uppercase transition-all"
-                                                                    style={{ color: 'var(--accent)', border: '1px solid var(--border-default)' }}
-                                                                >
-                                                                    <MessageCircle className="w-3 h-3" /> Chat
-                                                                </button>
-                                                            </div>
-                                                        )}
-                                                    </div>
+                                                <div className="flex items-start justify-between gap-3">
+                                                    <h4 className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>{r.display_name}</h4>
+                                                    <span className={`shrink-0 text-[10px] px-2 py-1 rounded-md font-bold border ${priorityColor(r.priority)}`}>{PRIORITY_LABEL[r.priority]}</span>
+                                                </div>
+                                                <p className="text-sm break-words" style={{ color: 'var(--text-primary)' }}>{r.need}</p>
+                                                <p className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                                                    <MapPin className="w-3.5 h-3.5 shrink-0" /> {r.area}
+                                                </p>
+                                                {r.tools_needed && <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>Alat: {r.tools_needed}</p>}
+                                                {r.people_needed && <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>Perlu {r.people_needed} orang</p>}
+                                                <p className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-muted)' }}>
+                                                    <Clock className="w-3.5 h-3.5 shrink-0" /> Dihantar {formatReportRelative(r.created_at)}
+                                                </p>
+                                                <p className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                                                    {r.my_role === 'asker' && 'Permohonan anda. '}
+                                                    {r.status === 'open' ? 'Belum ada sukarelawan' : r.my_role === 'volunteer' ? 'Anda sedang membantu' : 'Sudah ada sukarelawan'}
+                                                </p>
+
+                                                <div className="flex flex-wrap gap-2 pt-1">
+                                                    {r.my_role === null && r.status === 'open' && (
+                                                        <button
+                                                            onClick={() => attempt(() => acceptHelpRequest(supabase, r.id), 'Terima kasih', 'Nombor telefon pemohon kini ada pada kad ini.', reloadHelp)}
+                                                            className={HELP_BUTTON} style={{ background: 'var(--accent)', color: 'var(--text-on-accent)', borderColor: 'var(--accent)' }}
+                                                        >
+                                                            <HandHeart className="w-4 h-4" /> Saya bantu
+                                                        </button>
+                                                    )}
+                                                    {r.my_role === 'volunteer' && r.phone && (
+                                                        <a href={`tel:${r.phone.replace(/[^+0-9]/g, '')}`} className={HELP_BUTTON} style={HELP_BUTTON_STYLE}>
+                                                            <Phone className="w-4 h-4" /> {r.phone}
+                                                        </a>
+                                                    )}
+                                                    {r.my_role && r.status === 'accepted' && (
+                                                        <>
+                                                            <button onClick={() => setChatJob(r)} className={HELP_BUTTON} style={HELP_BUTTON_STYLE}>
+                                                                <MessageCircle className="w-4 h-4" /> Sembang
+                                                            </button>
+                                                            <button
+                                                                onClick={() => confirmThen('Bantuan ini sudah selesai? Permohonan akan ditutup.', () => completeHelpRequest(supabase, r.id), 'Selesai', 'Permohonan sudah ditutup.', reloadHelp)}
+                                                                className={HELP_BUTTON} style={HELP_BUTTON_STYLE}
+                                                            >
+                                                                <Check className="w-4 h-4" /> Selesai
+                                                            </button>
+                                                        </>
+                                                    )}
+                                                    {r.my_role === 'volunteer' && (
+                                                        <button
+                                                            onClick={() => confirmThen('Lepaskan tugasan ini? Orang lain boleh mengambilnya.', () => releaseHelpRequest(supabase, r.id), 'Dilepaskan', 'Permohonan dibuka semula untuk orang lain.', reloadHelp)}
+                                                            className={HELP_BUTTON} style={HELP_BUTTON_STYLE}
+                                                        >
+                                                            <X className="w-4 h-4" /> Lepaskan
+                                                        </button>
+                                                    )}
+                                                    {r.my_role === 'asker' && (
+                                                        <button
+                                                            onClick={() => confirmThen('Padam permohonan ini? Ia tidak boleh dikembalikan.', () => cancelHelpRequest(supabase, r.id), 'Dibatalkan', 'Permohonan anda sudah dipadam.', reloadHelp)}
+                                                            className={HELP_BUTTON} style={{ color: 'var(--danger)', borderColor: 'var(--danger)' }}
+                                                        >
+                                                            <Trash2 className="w-4 h-4" /> Batal
+                                                        </button>
+                                                    )}
                                                 </div>
                                             </div>
                                         ))}
@@ -1124,148 +980,24 @@ export default function BantuanView() {
                                 )}
                             </div>
 
-                            {/* --- SECTION 2: NATIONWIDE CAMPAIGNS --- */}
-                            <div className="pt-2" style={{ borderTop: '1px solid var(--border-default)' }}>
-                                {/* Header */}
-                                <div className="flex items-center justify-between mb-3 mt-4">
-                                    <p className="text-xs font-semibold" style={{ color: 'var(--text-muted)' }}>Misi Sukarelawan</p>
-                                    <button
-                                        onClick={() => mutateVolOpportunities()}
-                                        className="text-[10px] font-semibold px-2.5 py-1.5 rounded-lg transition-all active:scale-95"
-                                        style={{ background: 'var(--accent-muted)', color: 'var(--accent)', border: '1px solid var(--border-default)' }}
-                                    >Kemas Kini</button>
-                                </div>
-
-                                {/* Volunteer Search */}
-                                <div className="relative mb-2">
-                                    <div className="absolute inset-y-0 left-4 flex items-center pointer-events-none">
-                                        <Search className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
-                                    </div>
-                                    <input
-                                        type="text" value={volSearchQuery} onChange={e => setVolSearchQuery(e.target.value)}
-                                        placeholder={t('vol.search')}
-                                        className="w-full pl-11 pr-4 py-3 rounded-xl text-sm outline-none transition-colors"
-                                        style={{ background: 'var(--bg-card)', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }}
-                                    />
-                                </div>
-
-                                {/* Category filter pills */}
-                                <div className="flex gap-2 flex-wrap mb-2 overflow-x-auto pb-1">
-                                    {[
-                                        { key: 'all', label: t('vol.cat_all') },
-                                        { key: 'disaster_relief', label: t('vol.cat_disaster') },
-                                        { key: 'education', label: t('vol.cat_edu') },
-                                        { key: 'environment', label: t('vol.cat_env') },
-                                        { key: 'healthcare', label: t('vol.cat_health') },
-                                        { key: 'community', label: t('vol.cat_comm') },
-                                        { key: 'elderly_care', label: t('vol.cat_elderly') },
-                                        { key: 'youth', label: t('vol.cat_youth') },
-                                    ].map(c => (
-                                        <button key={c.key} onClick={() => setVolFilterCategory(c.key)}
-                                            className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all whitespace-nowrap shrink-0"
-                                            style={volFilterCategory === c.key
-                                                ? { background: 'var(--accent-muted)', color: 'var(--accent)', border: '1px solid var(--accent)' }
-                                                : { color: 'var(--text-muted)', border: '1px solid var(--border-default)' }
-                                            }
-                                        >{c.label}</button>
+                            <div className="pt-4" style={{ borderTop: '1px solid var(--border-default)' }}>
+                                <p className="text-xs font-bold uppercase tracking-wide mb-3" style={{ color: 'var(--text-muted)' }}>Portal Sukarelawan</p>
+                                <p className="text-xs mb-3" style={{ color: 'var(--text-secondary)' }}>{t('vol.visit_portals')}</p>
+                                <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3">
+                                    {VOLUNTEER_PORTALS.map(portal => (
+                                        <a
+                                            key={portal.url}
+                                            href={portal.url}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="p-3 rounded-xl text-center transition-all hover:shadow-sm"
+                                            style={{ background: 'var(--bg-subtle)', border: '1px solid var(--border-default)' }}
+                                        >
+                                            <p className="text-xs font-bold mb-0.5" style={{ color: 'var(--text-primary)' }}>{portal.name}</p>
+                                            <p className="text-[10px] break-all" style={{ color: 'var(--accent)' }}>{new URL(portal.url).hostname}</p>
+                                        </a>
                                     ))}
                                 </div>
-
-                                {volLoading ? (
-                                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                                        <CardSkeleton />
-                                        <CardSkeleton />
-                                        <CardSkeleton />
-                                    </div>
-                                ) : filteredVolunteers.length === 0 ? (
-                                    <div className="text-center py-12 rounded-2xl" style={{ border: '1px dashed var(--border-default)' }}>
-                                        <Briefcase className="w-8 h-8 mx-auto mb-3" style={{ color: 'var(--text-muted)' }} />
-                                        <p className="text-sm font-semibold" style={{ color: 'var(--text-secondary)' }}>{t('vol.no_match')}</p>
-                                        <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>{t('vol.try_diff')}</p>
-                                    </div>
-                                ) : (
-                                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                                        {filteredVolunteers.map((vol, i) => {
-                                            const urgency = urgencyStyles[vol.urgency] || urgencyStyles.medium;
-                                            const catIcon = categoryIcons[vol.category] || '';
-                                            return (
-                                                <motion.div
-                                                    key={vol.id}
-                                                    initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.04 }}
-                                                    onClick={() => openUrl(vol.url)}
-                                                    className="p-4 rounded-2xl transition-all group cursor-pointer hover:shadow-md"
-                                                    style={{ background: 'var(--bg-card)', border: '1px solid var(--border-default)' }}
-                                                >
-                                                    {/* Top row: category + urgency */}
-                                                    <div className="flex items-center justify-between mb-2">
-                                                        <div className="flex items-center gap-2">
-                                                            <span className="text-lg">{catIcon}</span>
-                                                            <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-md"
-                                                                style={{ background: urgency.bg, color: urgency.text }}
-                                                            >{urgency.label}</span>
-                                                        </div>
-                                                        <ExternalLink className="w-4 h-4 opacity-30 group-hover:opacity-100 transition-opacity" style={{ color: 'var(--accent)' }} />
-                                                    </div>
-
-                                                    {/* Title + org */}
-                                                    <h4 className="text-sm font-bold mb-1 group-hover:underline decoration-1 underline-offset-2" style={{ color: 'var(--text-primary)' }}>{vol.title}</h4>
-                                                    <p className="text-xs font-semibold mb-2" style={{ color: 'var(--accent)' }}>{vol.organization}</p>
-                                                    <p className="text-xs leading-relaxed mb-3" style={{ color: 'var(--text-secondary)' }}>{vol.description}</p>
-
-                                                    {/* Meta row */}
-                                                    <div className="flex flex-wrap gap-x-4 gap-y-1.5 pt-2" style={{ borderTop: '1px solid var(--border-default)' }}>
-                                                        <span className="flex items-center gap-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                                            <MapPin className="w-3 h-3" /> {vol.location}
-                                                        </span>
-                                                        <span className="flex items-center gap-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                                            <Clock className="w-3 h-3" /> {vol.commitment}
-                                                        </span>
-                                                        <span className="flex items-center gap-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                                            <UserCheck className="w-3 h-3" /> {vol.spots} {t('vol.spots')}
-                                                        </span>
-                                                        <span className="flex items-center gap-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                                                            <Calendar className="w-3 h-3" /> {vol.startDate}
-                                                        </span>
-                                                    </div>
-
-                                                    {/* CTA */}
-                                                    <div className="flex items-center justify-between mt-3">
-                                                        <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>{vol.url?.replace(/^https?:\/\//, '').replace(/\/$/, '')}</span>
-                                                        <span className="text-[11px] font-bold px-3 py-1 rounded-lg transition-all group-hover:shadow-sm"
-                                                            style={{ background: 'var(--accent)', color: 'var(--text-on-accent)' }}
-                                                        >
-                                                            {t('vol.signup')}
-                                                        </span>
-                                                    </div>
-                                                </motion.div>
-                                            );
-                                        })}
-                                    </div>
-                                )}
-
-                                {/* Browse Portals Section */}
-                                {volPortals.length > 0 && (
-                                    <div className="mt-6 pt-4" style={{ borderTop: '1px solid var(--border-default)' }}>
-                                        <p className="text-xs font-bold uppercase tracking-wide mb-3" style={{ color: 'var(--text-muted)' }}>{t('vol.browse')}</p>
-                                        <p className="text-[11px] mb-3" style={{ color: 'var(--text-secondary)' }}>{t('vol.visit_portals')}</p>
-                                        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3">
-                                            {volPortals.map(p => (
-                                                <motion.a
-                                                    key={p.id}
-                                                    href={p.url}
-                                                    target="_blank"
-                                                    rel="noopener noreferrer"
-                                                    whileTap={{ scale: 0.97 }}
-                                                    className="p-3 rounded-xl text-center transition-all hover:shadow-sm"
-                                                    style={{ background: 'var(--bg-subtle)', border: '1px solid var(--border-default)' }}
-                                                >
-                                                    <p className="text-xs font-bold mb-0.5" style={{ color: 'var(--text-primary)' }}>{p.organization}</p>
-                                                    <p className="text-[9px]" style={{ color: 'var(--accent)' }}>{p.url.replace(/^https?:\/\//, '').replace(/\/$/, '').slice(0, 30)}</p>
-                                                </motion.a>
-                                            ))}
-                                        </div>
-                                    </div>
-                                )}
                             </div>
                         </motion.div>
                     )}
@@ -1305,7 +1037,7 @@ export default function BantuanView() {
                                         <span className="text-xs font-bold uppercase tracking-wider px-3 py-1 rounded-xl"
                                             style={{ background: selectedProgram.status === 'active' ? 'var(--success-muted)' : 'var(--accent-muted)', color: selectedProgram.status === 'active' ? 'var(--success)' : 'var(--accent)' }}
                                         >
-                                            {selectedProgram.status}
+                                            {STATUS_LABEL[selectedProgram.status]}
                                         </span>
                                     </div>
                                     <button
@@ -1322,7 +1054,7 @@ export default function BantuanView() {
                                     {selectedProgram.name}
                                 </h3>
                                 <p className="text-xs font-semibold mb-6 opacity-80" style={{ color: 'var(--text-muted)' }}>
-                                    Dianjurkan oleh <span className="font-bold text-zinc-100">{selectedProgram.provider}</span>
+                                    {selectedProgram.post ? 'Disiarkan oleh' : 'Dianjurkan oleh'} <span className="font-bold text-zinc-100">{selectedProgram.provider}</span>
                                 </p>
 
                                 {/* AI Match Status (If Available) */}
@@ -1333,26 +1065,12 @@ export default function BantuanView() {
                                             <div className="flex items-center justify-between mb-2">
                                                 <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest" style={{ color: selectedMatch.isEligible === true ? '#10B981' : selectedMatch.isEligible === false ? '#EF4444' : '#F59E0B' }}>
                                                     {selectedMatch.isEligible === true ? <CheckCircle className="w-4 h-4" /> : selectedMatch.isEligible === false ? <X className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
-                                                    Status Kelayakan: {selectedMatch.isEligible === true ? 'LAYAK MEMOHON' : selectedMatch.isEligible === false ? 'TIDAK MEMENUHI SYARAT' : 'MUNGKIN LAYAK'}
+                                                    {VERDICT[String(selectedMatch.isEligible)]}
                                                 </div>
-                                                {selectedMatch.matchScore != null && (
-                                                    <span className="text-xs font-mono font-bold px-2.5 py-1 rounded-lg bg-zinc-800 text-amber-400 border border-amber-500/20">
-                                                        {selectedMatch.matchScore}% Match
-                                                    </span>
-                                                )}
                                             </div>
                                             <p className="text-xs leading-relaxed font-medium" style={{ color: 'var(--text-primary)' }}>
                                                 {selectedMatch.reason}
                                             </p>
-                                            {selectedMatch.matchedCriteria && selectedMatch.matchedCriteria.length > 0 && (
-                                                <div className="flex flex-wrap gap-1.5 mt-3">
-                                                    {selectedMatch.matchedCriteria.map((c: string, ci: number) => (
-                                                        <span key={ci} className="text-[10px] px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-medium">
-                                                             {c}
-                                                        </span>
-                                                    ))}
-                                                </div>
-                                            )}
                                         </div>
                                     );
                                 })()}
@@ -1361,7 +1079,7 @@ export default function BantuanView() {
                                 <div className="space-y-5">
                                     <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/5 space-y-1.5">
                                         <h5 className="text-xs font-bold uppercase tracking-wider text-amber-400 flex items-center gap-2">
-                                            <Package className="w-4 h-4 text-amber-400" /> Keterangan Program
+                                            <Package className="w-4 h-4 text-amber-400" /> Keterangan
                                         </h5>
                                         <p className="text-sm leading-relaxed" style={{ color: 'var(--text-primary)' }}>
                                             {selectedProgram.description}
@@ -1370,7 +1088,7 @@ export default function BantuanView() {
 
                                     <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/5 space-y-1.5">
                                         <h5 className="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-2">
-                                            <Users className="w-4 h-4 text-emerald-400" /> Syarat Kelayakan
+                                            <Users className="w-4 h-4 text-emerald-400" /> {selectedProgram.post ? 'Barangan & Hubungan' : 'Syarat Kelayakan'}
                                         </h5>
                                         <p className="text-sm leading-relaxed whitespace-pre-line" style={{ color: 'var(--text-primary)' }}>
                                             {selectedProgram.eligibility}
@@ -1389,8 +1107,8 @@ export default function BantuanView() {
                                         <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/5 flex items-center gap-3">
                                             <Clock className="w-5 h-5 text-purple-400 shrink-0" />
                                             <div>
-                                                <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">Tarikh Tutup</p>
-                                                <p className="text-xs font-bold text-zinc-100">{selectedProgram.deadline || 'Berterusan'}</p>
+                                                <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">{selectedProgram.post ? 'Disiarkan' : 'Tarikh Tutup'}</p>
+                                                <p className="text-xs font-bold text-zinc-100">{selectedProgram.post ? formatReportRelative(selectedProgram.post.created_at) : selectedProgram.deadline || 'Berterusan'}</p>
                                             </div>
                                         </div>
                                     </div>
@@ -1405,12 +1123,38 @@ export default function BantuanView() {
                                 >
                                     Tutup
                                 </button>
-                                {selectedProgram.url && (
+                                {selectedProgram.post?.is_mine && (
+                                    <>
+                                        <button
+                                            onClick={() => {
+                                                const { id } = selectedProgram;
+                                                setSelectedProgram(null);
+                                                confirmThen('Padam siaran ini? Ia tidak boleh dikembalikan.', () => deleteAidPost(supabase, id), 'Dipadam', 'Siaran anda sudah dipadam.', reloadPosts);
+                                            }}
+                                            className="px-5 py-3 rounded-2xl text-xs font-bold border border-red-500/50 text-red-300"
+                                        >
+                                            Padam
+                                        </button>
+                                        {!selectedProgram.post.is_fulfilled && (
+                                            <button
+                                                onClick={() => {
+                                                    const { id } = selectedProgram;
+                                                    setSelectedProgram(null);
+                                                    void attempt(() => markAidFulfilled(supabase, id), 'Selesai', 'Siaran anda ditanda sudah selesai.', reloadPosts);
+                                                }}
+                                                className="px-5 py-3 rounded-2xl text-xs font-bold border border-emerald-500/50 text-emerald-300"
+                                            >
+                                                Sudah selesai
+                                            </button>
+                                        )}
+                                    </>
+                                )}
+                                {programUrl && (
                                     <button
-                                        onClick={() => openUrl(selectedProgram.url)}
+                                        onClick={() => openUrl(programUrl)}
                                         className="px-6 py-3 rounded-2xl text-xs font-bold transition-all flex items-center gap-2 shadow-lg bg-[#C5A367] text-black hover:bg-[#d6b478] active:scale-95"
                                     >
-                                        {selectedProgram.type === 'community' && selectedProgram.url.startsWith('https://wa.me/') ? '💬 Hubungi (WhatsApp) ↗' : 'Layari Portal Rasmi ↗'}
+                                        {selectedProgram.post ? 'Hubungi (WhatsApp) ↗' : 'Layari Portal Rasmi ↗'}
                                     </button>
                                 )}
                             </div>
@@ -1469,6 +1213,7 @@ export default function BantuanView() {
                                         <input
                                             type="text"
                                             required
+                                            minLength={3} maxLength={150}
                                             value={communityForm.title}
                                             onChange={e => setCommunityForm(prev => ({ ...prev, title: e.target.value }))}
                                             placeholder="cth: 20 Pek Makanan Kering & Beras, Susu Formula Bayi Percuma"
@@ -1621,6 +1366,7 @@ export default function BantuanView() {
                                             <input
                                                 type="text"
                                                 required
+                                                minLength={2} maxLength={150}
                                                 value={communityForm.location}
                                                 onChange={e => setCommunityForm(prev => ({ ...prev, location: e.target.value }))}
                                                 placeholder="cth: Pasir Mas, Kota Bharu"
@@ -1630,10 +1376,11 @@ export default function BantuanView() {
 
                                         <div>
                                             <label className="text-[10px] font-bold uppercase tracking-wider block mb-1.5 text-zinc-400">
-                                                No. Telefon / WhatsApp
+                                                No. Telefon / WhatsApp (dilihat semua ahli)
                                             </label>
                                             <input
                                                 type="text"
+                                                maxLength={100}
                                                 value={communityForm.contact}
                                                 onChange={e => setCommunityForm(prev => ({ ...prev, contact: e.target.value }))}
                                                 placeholder="cth: 012-3456789"
@@ -1649,9 +1396,10 @@ export default function BantuanView() {
                                         </label>
                                         <input
                                             type="text"
+                                            required maxLength={80}
                                             value={communityForm.poster}
                                             onChange={e => setCommunityForm(prev => ({ ...prev, poster: e.target.value }))}
-                                            placeholder={user?.user_metadata?.full_name || 'cth: Kak Siti / Surau Al-Falah / NGO Komuniti'}
+                                            placeholder="cth: Kak Siti / Surau Al-Falah / NGO Komuniti"
                                             className="w-full px-3.5 py-2.5 rounded-xl text-xs outline-none bg-zinc-900/80 border border-zinc-800 text-zinc-100 placeholder:text-zinc-500 focus:border-amber-400/70 focus:bg-zinc-900 focus:ring-2 focus:ring-amber-400/15 transition-all"
                                         />
                                     </div>
@@ -1664,6 +1412,7 @@ export default function BantuanView() {
                                         <textarea
                                             required
                                             rows={3}
+                                            minLength={3} maxLength={1000}
                                             value={communityForm.description}
                                             onChange={e => setCommunityForm(prev => ({ ...prev, description: e.target.value }))}
                                             placeholder="Nyatakan jenis barangan, kuantiti yang tersedia, kaedah penyerahan atau lokasi pengambilan oleh penerima..."

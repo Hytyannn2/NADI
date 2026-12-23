@@ -1,129 +1,89 @@
 /**
- * Community Economy & Local Directory API
- * 
- * Manages local job postings (fair-wage filtered) and micro-vendor listings
- * across Malaysian neighborhoods.
+ * Jobs and local shops. Frozen: kept working, no new features.
+ * Goes through the secret key because these two tables have no public access rules yet.
  */
 import { NextResponse } from 'next/server';
-import { checkKomunitiLimit, getClientIp, addRateLimitHeaders } from '@/src/lib/rateLimit';
-import { headers } from 'next/headers';
-import { requireServerAuth, getAdminSupabase } from '@/src/lib/auth/serverAuth';
+import { run } from '@/src/lib/db/query';
+import { ApiError, limit, optionalText, readJson, requiredText, requireUser, route, serverDb } from '@/src/lib/server/api';
 
-// GET: Fetches local job postings and small business vendor listings
-export async function GET(request: Request) {
-    const { searchParams } = new URL(request.url);
-    const locationParam = searchParams.get('location') || '';
+// The lowest pay shown as fair, in RM
+const FAIR_WAGE = { hourly: 7.5, daily: 60, monthly: 1700 };
+type WageType = keyof typeof FAIR_WAGE;
 
-    try {
-        const adminSupa = getAdminSupabase();
+const JOB = 'id, title, employer, category, description, place, district, state, lat, lng, wage_myr, wage_type, apply_url, whatsapp, created_at';
+const VENDOR = 'id, name, category, description, place, district, state, lat, lng, operating_hours, whatsapp, created_at';
 
-        // Service role skips RLS, so the spam filter (hidden, set by auto_hide_spammed) is applied here
-        const { data: dbJobs, error: jobsError } = await adminSupa
-            .from('nadi_jobs')
-            .select('*')
-            .eq('hidden', false)
-            .order('created_at', { ascending: false });
+interface Row { [column: string]: unknown; place: string; created_at: string }
+const toJob = ({ place, wage_myr, wage_type, apply_url, created_at, ...r }: Row) => ({
+    ...r, location: place, wageMYR: Number(wage_myr), wageType: wage_type, applyUrl: apply_url, postedAt: Date.parse(created_at),
+    isFairWage: Number(wage_myr) >= FAIR_WAGE[wage_type as WageType],
+});
+const toVendor = ({ place, operating_hours, created_at, ...r }: Row) => ({
+    ...r, location: place, operatingHours: operating_hours, postedAt: Date.parse(created_at),
+});
 
-        const { data: dbVendors, error: vendorsError } = await adminSupa
-            .from('nadi_vendors')
-            .select('*')
-            .eq('hidden', false)
-            .order('created_at', { ascending: false });
+export const GET = route(async () => {
+    const db = serverDb();
+    const [jobs, vendors] = await Promise.all([
+        run(db.from('job_posts').select(JOB).eq('is_hidden', false).order('created_at', { ascending: false }).limit(200)),
+        run(db.from('vendors').select(VENDOR).eq('is_hidden', false).order('created_at', { ascending: false }).limit(200)),
+    ]);
+    return NextResponse.json({ success: true, jobs: jobs.map(toJob), vendors: vendors.map(toVendor) });
+});
 
-        if (jobsError || vendorsError) {
-            console.error('[api/komuniti] read failed:', jobsError?.message, vendorsError?.message);
-            return NextResponse.json({ success: false, error: 'Gagal memuatkan data komuniti.' }, { status: 500 });
-        }
+/** About 100 m, because this position is public. Null when missing: 0,0 is a place in the sea. */
+const roughly = (value: unknown, max: number) =>
+    typeof value === 'number' && value !== 0 && Math.abs(value) <= max ? Number(value.toFixed(3)) : null;
 
-        return NextResponse.json({
-            success: true,
-            location: locationParam || 'Malaysia',
-            jobs: dbJobs ?? [],
-            vendors: dbVendors ?? []
-        });
-    } catch (err) {
-        console.error('[api/komuniti] GET error:', err);
-        return NextResponse.json({ success: false, error: 'Gagal memuatkan data komuniti.' }, { status: 500 });
-    }
+function phone(value: unknown): string | null {
+    const text = optionalText(value, 'Nombor WhatsApp', 20);
+    if (text && !/^\+?[0-9][0-9 -]{6,18}$/.test(text)) throw new ApiError(400, 'Nombor WhatsApp tidak sah.');
+    return text;
 }
 
-export async function POST(request: Request) {
-    const headersList = await headers();
-    const ip = getClientIp(headersList);
-    const limit = checkKomunitiLimit(ip);
-    if (!limit.allowed) {
-        const errRes = NextResponse.json({ success: false, error: limit.message, retryAfter: limit.retryAfterSeconds }, { status: 429 });
-        return addRateLimitHeaders(errRes, limit);
+function webLink(value: unknown): string | null {
+    const text = optionalText(value, 'Pautan permohonan', 500);
+    if (text && !(URL.canParse(text) && /^https?:$/.test(new URL(text).protocol))) {
+        throw new ApiError(400, 'Pautan permohonan mesti bermula dengan https://');
     }
-
-    try {
-        // Enforce Server-Side Caller Authentication (CWE-862 Remediation)
-        const { user, adminSupa, errorResponse } = await requireServerAuth(request);
-        if (errorResponse) {
-            return errorResponse;
-        }
-
-        const body = await request.json();
-        const { itemType, ...itemData } = body;
-
-        if (itemType === 'job') {
-            const newJob = {
-                id: `job-${Date.now()}`,
-                user_id: user.id,
-                title: itemData.title,
-                employer: itemData.employer,
-                location: itemData.location,
-                district: itemData.district || itemData.location,
-                state: itemData.state || 'Malaysia',
-                lat: Number(itemData.lat) || 0,
-                lng: Number(itemData.lng) || 0,
-                wageMYR: Number(itemData.wageMYR) || 0,
-                wageType: itemData.wageType || 'monthly',
-                category: itemData.category || 'Runcit',
-                description: itemData.description,
-                applyUrl: itemData.applyUrl || '',
-                whatsapp: itemData.whatsapp || '',
-                isFairWage: Number(itemData.wageMYR) >= (itemData.wageType === 'hourly' ? 7.5 : itemData.wageType === 'daily' ? 60 : 1700),
-                postedAt: Date.now(),
-            };
-
-            const { data, error } = await adminSupa.from('nadi_jobs').insert(newJob).select().single();
-            if (error) {
-                console.error('[api/komuniti] nadi_jobs insert failed:', error.message);
-                return NextResponse.json({ success: false, error: 'Gagal menyimpan iklan kerja.' }, { status: 500 });
-            }
-            const res = NextResponse.json({ success: true, job: data });
-            return addRateLimitHeaders(res, limit);
-        } else if (itemType === 'vendor') {
-            const newVendor = {
-                id: `vendor-${Date.now()}`,
-                user_id: user.id,
-                name: itemData.name,
-                category: itemData.category || 'Makanan',
-                location: itemData.location,
-                district: itemData.district || itemData.location,
-                state: itemData.state || 'Malaysia',
-                lat: Number(itemData.lat) || 0,
-                lng: Number(itemData.lng) || 0,
-                description: itemData.description,
-                whatsapp: itemData.whatsapp || '',
-                rating: null,
-                reviews: 0,
-                operatingHours: itemData.operatingHours || '8:00 AM - 6:00 PM',
-            };
-
-            const { data, error } = await adminSupa.from('nadi_vendors').insert(newVendor).select().single();
-            if (error) {
-                console.error('[api/komuniti] nadi_vendors insert failed:', error.message);
-                return NextResponse.json({ success: false, error: 'Gagal menyimpan peniaga.' }, { status: 500 });
-            }
-            const res = NextResponse.json({ success: true, vendor: data });
-            return addRateLimitHeaders(res, limit);
-        }
-
-        const errRes = NextResponse.json({ success: false, error: 'Jenis item tidak sah.' }, { status: 400 });
-        return addRateLimitHeaders(errRes, limit);
-    } catch (err) {
-        return NextResponse.json({ success: false, error: (err instanceof Error && err.message) || 'Gagal' }, { status: 500 });
-    }
+    return text;
 }
+
+export const POST = route(async request => {
+    const user = await requireUser(request);
+    limit('komuniti', user.id, 5);
+    const body = await readJson(request);
+    const common = {
+        user_id: user.id,
+        category: requiredText(body.category, 'Kategori', 40),
+        description: requiredText(body.description, 'Keterangan', 2000),
+        place: requiredText(body.location, 'Lokasi', 120),
+        lat: roughly(body.lat, 90),
+        lng: roughly(body.lng, 180),
+        whatsapp: phone(body.whatsapp),
+    };
+
+    if (body.itemType === 'job') {
+        const wage = Number(body.wageMYR);
+        if (!(wage > 0 && wage < 100_000)) throw new ApiError(400, 'Gaji mesti nombor lebih besar daripada 0.');
+        if (!Object.hasOwn(FAIR_WAGE, String(body.wageType))) throw new ApiError(400, 'Jenis gaji tidak sah.');
+        const job = await run(serverDb().from('job_posts').insert({
+            ...common,
+            title: requiredText(body.title, 'Jawatan', 120),
+            employer: requiredText(body.employer, 'Majikan', 120),
+            wage_myr: wage,
+            wage_type: body.wageType,
+            apply_url: webLink(body.applyUrl),
+        }).select(JOB).single());
+        return NextResponse.json({ success: true, job: toJob(job) });
+    }
+    if (body.itemType === 'vendor') {
+        const vendor = await run(serverDb().from('vendors').insert({
+            ...common,
+            name: requiredText(body.name, 'Nama perniagaan', 120),
+            operating_hours: optionalText(body.operatingHours, 'Waktu operasi', 60),
+        }).select(VENDOR).single());
+        return NextResponse.json({ success: true, vendor: toVendor(vendor) });
+    }
+    throw new ApiError(400, 'Jenis item tidak sah.');
+});
