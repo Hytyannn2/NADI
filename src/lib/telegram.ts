@@ -1,109 +1,49 @@
 /**
- * Telegram Alert Notification Service
- *
- * Dispatches flood alert messages to a configured Telegram chat or channel.
- *
- * Setup:
- * 1. Create a bot via @BotFather and copy the API token.
- * 2. Add the bot to your channel/group and send a test message.
- * 3. Fetch your chat_id via https://api.telegram.org/bot<TOKEN>/getUpdates.
- * 4. Add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to .env.local.
+ * Sends river sensor alerts to a Telegram chat. Setup: make a bot with @BotFather, add it to the
+ * group, then set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID.
  */
+import type { SensorStatus } from '@/src/lib/db/flood';
+import { hoursToDanger, PROTOTYPE_NOTE } from '@/src/lib/flood';
 
-import { hoursToDanger, PROTOTYPE_NOTE } from './flood';
+export type AlertRisk = 'fault' | 'warning' | 'danger';
+const TITLE: Record<AlertRisk, string> = { fault: 'SENSOR ROSAK', warning: 'AMARAN AWAL', danger: 'BAHAYA' };
 
-const TELEGRAM_API = 'https://api.telegram.org/bot';
-
-interface TelegramAlertData {
-    sensorName: string;
-    location: string;
-    waterLevelM: number; // metres
-    status: 'warning' | 'danger';
-    riseRate?: number; // cm/hour
-    batteryPct?: number | null;
-    temperatureC?: number | null;
-    rssiDbm?: number | null;
+export function alertText(sensor: SensorStatus, risk: AlertRisk): string {
+    const isDemo = sensor.mode !== 'river';
+    const eta = hoursToDanger(sensor.level_m, sensor.rise_cm_hr, sensor.danger_level_m);
+    return [
+        `[NADI] ${TITLE[risk]}`,
+        isDemo && PROTOTYPE_NOTE,
+        '',
+        `Sensor: ${sensor.name}`,
+        `Tempat: ${sensor.place}`,
+        sensor.level_m !== null && `Paras air: ${Math.round(sensor.level_m * 100)} cm (dikira oleh sensor)`,
+        sensor.rise_cm_hr && `Kadar naik: ${sensor.rise_cm_hr.toFixed(1)} cm/jam`,
+        eta !== null && `Anggaran ${Math.max(1, Math.round(eta))} jam ke paras bahaya${isDemo ? ' demo' : ''}`,
+        risk === 'fault' && 'Tiada bacaan paras air. Ini tidak bermaksud selamat.',
+        `Diterima: ${new Date(sensor.received_at ?? Date.now()).toLocaleString('ms-MY', { timeZone: 'Asia/Kuala_Lumpur' })}`,
+        '',
+        // Only the authorities may tell people to evacuate, so point to them instead
+        'Ikut arahan JPS, APM atau polis. Bahaya nyawa: telefon 999.',
+    ].filter(line => typeof line === 'string').join('\n');
 }
 
-/**
- * Sends a flood alert message to the configured Telegram chat.
- * Returns false if credentials are not configured or if delivery fails.
- */
-export async function sendTelegramAlert(data: TelegramAlertData): Promise<boolean> {
-    const token = process.env.TELEGRAM_BOT_TOKEN;
-    const chatId = process.env.TELEGRAM_CHAT_ID;
-
-    if (!token || !chatId) {
-        console.log('[Telegram] Skipped — TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set');
-        return false;
-    }
-
-    const isDanger = data.status === 'danger';
-    const icon = isDanger ? '' : '';
-    const statusLabel = isDanger ? 'BAHAYA' : 'AMARAN AWAL';
-
-    const eta = hoursToDanger(data.waterLevelM, data.riseRate ?? 0);
-    const timeEstimate = eta !== null
-        ? ` Anggaran ${Math.max(1, Math.round(eta))} jam ke paras bahaya demo`
-        : null;
-
-    // Formats alert message in Malay for local community readability
-    const lines: string[] = [
-        `${icon} [PROTOTAIP NADI] ${statusLabel}`,
-        PROTOTYPE_NOTE,
-        ``,
-        ` ${data.sensorName}`,
-        ` ${data.location}`,
-        ` Paras air: ${Math.round(data.waterLevelM * 100)} cm`,
-    ];
-
-    if (data.riseRate !== undefined && data.riseRate !== 0) {
-        lines.push(` Kadar naik: ${data.riseRate.toFixed(1)} cm/jam`);
-    }
-
-    if (data.batteryPct !== null && data.batteryPct !== undefined) {
-        lines.push(` Bateri: ${data.batteryPct}%`);
-    }
-
-    if (data.temperatureC !== null && data.temperatureC !== undefined) {
-        lines.push(` Suhu: ${data.temperatureC}°C`);
-    }
-
-    if (data.rssiDbm !== null && data.rssiDbm !== undefined) {
-        lines.push(` Isyarat: ${data.rssiDbm} dBm`);
-    }
-
-    lines.push(``);
-
-    if (timeEstimate) lines.push(timeEstimate);
-    // Only the authorities may tell people to evacuate, so point to them instead
-    lines.push(` Ikut arahan JPS, APM atau polis. Bahaya nyawa: telefon 999.`);
-
-    lines.push(``, ` ${new Date().toLocaleString('ms-MY', { timeZone: 'Asia/Kuala_Lumpur' })}`);
-
-    const text = lines.join('\n');
-
+/** False when Telegram is not set up or did not accept the message. */
+export async function sendSensorAlert(sensor: SensorStatus, risk: AlertRisk): Promise<boolean> {
+    const { TELEGRAM_BOT_TOKEN: token, TELEGRAM_CHAT_ID: chat_id } = process.env;
+    if (!token || !chat_id) return false;
     try {
-        const res = await fetch(`${TELEGRAM_API}${token}/sendMessage`, {
+        const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                chat_id: chatId,
-                text,
-                parse_mode: 'HTML',
-            }),
+            body: JSON.stringify({ chat_id, text: alertText(sensor, risk) }),
+            signal: AbortSignal.timeout(10_000),
         });
-
-        if (!res.ok) {
-            const errBody = await res.text();
-            console.error('[Telegram] Failed to send:', res.status, errBody);
-            return false;
-        }
-
-        console.log(`[Telegram] Alert sent: ${statusLabel} for ${data.sensorName}`);
-        return true;
-    } catch (err) {
-        console.error('[Telegram] Network error:', err);
+        if (!res.ok) console.error('[telegram] refused:', res.status, await res.text());
+        return res.ok;
+    } catch (e) {
+        // The address holds the bot token, so log only the kind of failure
+        console.error('[telegram] no answer:', e instanceof Error ? e.name : 'unknown');
         return false;
     }
 }

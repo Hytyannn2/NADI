@@ -1,47 +1,13 @@
 /**
- * Runs the v2 migrations on an empty Postgres (PGlite: the real engine, in memory) and checks
- * what each kind of person can and cannot do. Run with: npm run test:db
+ * Runs the v2 migrations on an empty Postgres and checks what each kind of person can and
+ * cannot do. Run with: npm run test:db
  *
- * Only Supabase's own parts are stood in for: the auth schema, the API roles and the Realtime
- * publication. Table grants start wide open, as on a Supabase project, so a missing revoke fails here.
  * Not covered: Realtime itself, and two requests at the same instant (PGlite has one connection).
  */
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
-import { PGlite } from '@electric-sql/pglite';
+import { actAs, openDb, personId as id } from './local-db.mjs';
 
-const dir = new URL('./', import.meta.url);
-const db = new PGlite();
-
-await db.exec(`
-  create role anon nologin; create role authenticated nologin;
-  create role service_role nologin bypassrls;
-  create role migrator nologin bypassrls;          -- like Supabase's "postgres": not a superuser
-  create role supabase_auth_admin nologin;
-  create schema auth authorization supabase_auth_admin;
-  set role supabase_auth_admin;
-  create table auth.users (id uuid primary key, raw_app_meta_data jsonb not null default '{}');
-  create function auth.uid() returns uuid language sql stable
-    as $$ select nullif(current_setting('request.jwt.claims', true)::jsonb ->> 'sub', '')::uuid $$;
-  grant usage on schema auth to anon, authenticated, service_role, migrator;
-  grant select, references on auth.users to migrator;
-  reset role;
-  grant create on database postgres to migrator;
-  grant usage, create on schema public to migrator;
-  grant usage on schema public to anon, authenticated, service_role;
-  alter default privileges for role migrator in schema public grant all on tables to anon, authenticated, service_role;
-  alter default privileges for role migrator in schema public grant all on sequences to anon, authenticated, service_role;
-  alter default privileges for role migrator in schema public grant all on functions to anon, authenticated, service_role;
-  create publication supabase_realtime;
-  alter publication supabase_realtime owner to migrator;
-`);
-await db.exec('set role migrator');
-for (const file of readdirSync(dir).filter(f => f.endsWith('.sql')).sort()) {
-    await db.exec(readFileSync(new URL(file, dir), 'utf8')).catch(e => { throw new Error(`${file}: ${e.message}`); });
-}
-await db.exec('reset role');
-
-const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const db = await openDb();
 const [ali, siti, abu, flood, infra, boss] = [1, 2, 3, 4, 5, 6].map(id);
 await db.query(
     `insert into auth.users select * from unnest($1::uuid[], $2::jsonb[])`,
@@ -49,13 +15,10 @@ await db.query(
         ['{}', '{}', '{}', '{"role":"bencana_officer"}', '{"role":"infra_officer"}', '{"role":"super_admin"}']],
 );
 
-// Runs one statement the way the API would: as that role, with that person's token
+// who: null = visitor, 'server' = service_role, otherwise a signed-in person
 async function as(who, sql, params = []) {
     const role = who === null ? 'anon' : who === 'server' ? 'service_role' : 'authenticated';
-    const claims = role === 'authenticated' ? JSON.stringify({ sub: who, role }) : '{}';
-    return db.transaction(async tx => {
-        await tx.query(`select set_config('request.jwt.claims', $1, true)`, [claims]);
-        await tx.exec(`set local role ${role}`);
+    return actAs(db, role, who, async tx => {
         const r = await tx.query(sql, params);
         return r.fields.length ? r.rows : r.affectedRows;
     });

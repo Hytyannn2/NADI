@@ -1,21 +1,18 @@
 // Run: node scripts/flood.check.mjs
 import assert from 'node:assert/strict';
-import {
-    floodStatus, hoursToDanger, isReadingStale, rainRateNowMmHr,
-    FLOOD_WARNING_M, FLOOD_DANGER_M, SENSOR_STALE_MS, SENSOR_STATUS_TEXT,
-} from '../src/lib/flood.ts';
+import { hoursToDanger, isReadingStale, rainRateNowMmHr, SENSOR_STALE_MS, SENSOR_RISK_TEXT } from '../src/lib/flood.ts';
 
-assert.equal(floodStatus(0.39), 'safe');
-assert.equal(floodStatus(FLOOD_WARNING_M), 'warning');
-assert.equal(floodStatus(FLOOD_DANGER_M), 'danger');
-assert.equal(floodStatus(12), 'danger'); // metres are never re-guessed as cm
+// The levels themselves are checked in supabase/v2/access.test.mjs, where the risk is worked out
+const DANGER_M = 1.6;
 
 // 1.0 m rising 30 cm/h -> 60 cm to go -> 2 h
-assert.ok(Math.abs(hoursToDanger(1.0, 30) - 2) < 1e-9);
-assert.equal(hoursToDanger(1.0, 0), null);
-assert.equal(hoursToDanger(1.0, -5), null);
-assert.equal(hoursToDanger(FLOOD_DANGER_M, 30), null);
-assert.equal(hoursToDanger(0, 1), null); // 160 h away: beyond the 48 h horizon
+assert.ok(Math.abs(hoursToDanger(1.0, 30, DANGER_M) - 2) < 1e-9);
+assert.equal(hoursToDanger(1.0, 0, DANGER_M), null);
+assert.equal(hoursToDanger(1.0, -5, DANGER_M), null);
+assert.equal(hoursToDanger(DANGER_M, 30, DANGER_M), null);
+assert.equal(hoursToDanger(0, 1, DANGER_M), null); // 160 h away: beyond the 48 h horizon
+assert.equal(hoursToDanger(1.0, 30, null), null); // no danger level set for this site
+assert.equal(hoursToDanger(null, 30, DANGER_M), null);
 
 // A missing, broken or old reading is never treated as current
 const now = Date.parse('2026-12-23T00:00:00Z');
@@ -26,7 +23,7 @@ assert.equal(isReadingStale(null, now, now), true);
 assert.equal(isReadingStale('not a date', now, now), true);
 // Phone clock 10 min behind the server, then the network drops: stale 60 s after the last answer
 assert.equal(isReadingStale(at(600_000), now - SENSOR_STALE_MS - 1, now), true);
-assert.ok(!Object.values(SENSOR_STATUS_TEXT).includes('SELAMAT'));
+assert.ok(!Object.values(SENSOR_RISK_TEXT).includes('SELAMAT'));
 
 // Rain "now" comes from the slot for now, never from the forecast at the end of the list
 const slots = ['2026-12-23T00:00', '2026-12-23T00:15', '2026-12-25T00:00'];

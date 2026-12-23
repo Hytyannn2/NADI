@@ -5,11 +5,14 @@
  * future flood trajectories using damped Ordinary Least Squares (OLS) regression.
  */
 'use client';
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
 import { TrendingUp, TrendingDown, Minus, Sparkles, AlertTriangle } from 'lucide-react';
 import { useTheme } from '@/src/context/ThemeContext';
-import { FLOOD_DANGER_M, FLOOD_WARNING_M, SENSOR_STALE_MS } from '@/src/lib/flood';
+import type { LiveSensor } from '@/src/hooks/useLiveSensor';
+import { sensorHistory } from '@/src/lib/db/flood';
+import { messageOf } from '@/src/lib/db/query';
+import { createClient } from '@/src/lib/supabase/client';
 
 interface ChartDataPoint {
     time: string;
@@ -17,14 +20,6 @@ interface ChartDataPoint {
     live_level?: number | null;
     projected_level?: number | null;
     isProjection?: boolean;
-}
-
-interface SensorTrendChartProps {
-    currentWaterLevel: number | null; // Water level value; null = no current reading
-    unit?: 'm' | 'cm';        // Explicit unit declaration. Default: 'm' (meters)
-    status?: string;          // e.g. 'safe', 'warning', 'danger', 'sensor_fault', 'offline'
-    lastReadingTime?: string | number | null; // Last ping timestamp
-    isOnline?: boolean;       // Live status
 }
 
 type ForecastRange = '30m' | '1h' | '3h' | '6h' | '12h' | '24h';
@@ -39,117 +34,55 @@ const TIME_WINDOW_MINUTES = 30;
 // Soft noise deadband (cm/hr) to filter sensor ripple vibrations
 const NOISE_DEADBAND_CM_HR = 5.0;
 
-export default function SensorTrendChart({
-    currentWaterLevel,
-    unit = 'm',
-    status,
-    lastReadingTime,
-    isOnline,
-}: SensorTrendChartProps) {
+interface HistoryPoint { timestamp: number; timeLabel: string; level: number } // level in cm
+
+const toPoint = (levelM: number, receivedAt: string): HistoryPoint => ({
+    timestamp: Date.parse(receivedAt),
+    timeLabel: new Date(receivedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+    level: Math.round(levelM * 100),
+});
+
+/** Only stored readings, each at the time it was received. Nothing is filled in between them. */
+export default function SensorTrendChart({ sensor }: { sensor: LiveSensor }) {
     const { getSamplingIntervalMs } = useTheme();
     const sampleIntervalMs = getSamplingIntervalMs();
-    const [liveHistory, setLiveHistory] = useState<{ timestamp: number; timeLabel: string; level: number }[]>([]);
+    const [readings, setReadings] = useState<HistoryPoint[]>([]);
+    const [historyError, setHistoryError] = useState<string | null>(null);
     const [forecastRange, setForecastRange] = useState<ForecastRange>('6h');
-    const heartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
-    const latestCmRef = useRef<number>(0);
+    const isSensorOffline = !sensor.is_current;
 
-    // =========================================================================
-    // WATCHDOG: 30-Second Telemetry Timeout & Sensor Fault Protection
-    // =========================================================================
-    const lastPingTimestamp = useMemo(() => {
-        if (lastReadingTime) {
-            return typeof lastReadingTime === 'string' ? new Date(lastReadingTime).getTime() : lastReadingTime;
-        }
-        if (liveHistory.length > 0) {
-            return liveHistory[liveHistory.length - 1].timestamp;
-        }
-        return 0;
-    }, [lastReadingTime, liveHistory]);
-
-    const isSensorOffline = useMemo(() => {
-        if (isOnline === false || status === 'sensor_fault' || status === 'offline' || currentWaterLevel === -1) {
-            return true;
-        }
-        if (!lastPingTimestamp) return false;
-        const secondsSinceLastPing = (Date.now() - lastPingTimestamp) / 1000;
-        return secondsSinceLastPing * 1000 > SENSOR_STALE_MS;
-    }, [lastPingTimestamp, status, isOnline, currentWaterLevel]);
-
-    // =========================================================================
-    // FIX #1: EXPLICIT UNIT CONVERSION (No Magic Threshold Heuristics)
-    // =========================================================================
-    const currentCm = useMemo(() => {
-        if (!currentWaterLevel || currentWaterLevel <= 0) return 0;
-        return unit === 'm'
-            ? Math.round(currentWaterLevel * 100)
-            : Math.round(currentWaterLevel);
-    }, [currentWaterLevel, unit]);
-
-    // Keep latestCmRef in sync so the interval closure always has the current value
     useEffect(() => {
-        latestCmRef.current = currentCm;
-    }, [currentCm]);
+        if (!sensor.id) return;
+        let isMounted = true;
+        sensorHistory(createClient(), sensor.id, new Date(Date.now() - TIME_WINDOW_MINUTES * 60_000))
+            .then(rows => {
+                if (!isMounted) return;
+                const stored = rows.map(r => toPoint(r.level_m, r.received_at));
+                const newest = stored.at(-1)?.timestamp ?? 0;
+                setReadings(prev => [...stored, ...prev.filter(p => p.timestamp > newest)]);
+                setHistoryError(null);
+            })
+            .catch(e => { if (isMounted) setHistoryError(messageOf(e)); });
+        return () => { isMounted = false; };
+    }, [sensor.id]);
 
-    // Heartbeat interval: append a reading dynamically based on user sampling rate
+    const { level_m: levelM, received_at: receivedAt } = sensor;
     useEffect(() => {
-        const appendReading = () => {
-            const level = latestCmRef.current;
-            if (level <= 0 || isSensorOffline) return;
+        if (levelM === null || !receivedAt) return;
+        const point = toPoint(levelM, receivedAt);
+        setReadings(prev => prev.some(p => p.timestamp === point.timestamp) ? prev
+            : [...prev.filter(p => p.timestamp >= point.timestamp - TIME_WINDOW_MINUTES * 60_000), point]);
+    }, [levelM, receivedAt]);
 
-            const now = Date.now();
-            const timeLabel = new Date(now).toLocaleTimeString([], {
-                hour: '2-digit',
-                minute: '2-digit',
-                second: '2-digit',
-            });
-
-            setLiveHistory((prev) => {
-                const cutoffTime = now - TIME_WINDOW_MINUTES * 60 * 1000;
-                const filtered = prev.filter((p) => p.timestamp >= cutoffTime);
-
-                // Deduplicate: skip if last point was within 80% of sampling rate
-                const minGap = Math.max(2000, sampleIntervalMs * 0.8);
-                if (filtered.length > 0 && (now - filtered[filtered.length - 1].timestamp) < minGap) {
-                    return filtered;
-                }
-
-                return [...filtered, { timestamp: now, timeLabel, level }];
-            });
-        };
-
-        // Immediately append on mount/level change
-        appendReading();
-
-        // Start heartbeat interval using configured sampling rate
-        heartbeatRef.current = setInterval(appendReading, sampleIntervalMs);
-
-        return () => {
-            if (heartbeatRef.current) clearInterval(heartbeatRef.current);
-        };
-    }, [sampleIntervalMs, isSensorOffline]);
-
-    // Also append immediately whenever level actually changes (responsive to real sensor pings)
-    useEffect(() => {
-        if (currentCm <= 0) return;
-
-        const now = Date.now();
-        const timeLabel = new Date(now).toLocaleTimeString([], {
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
+    // One point per sampling interval (Settings), always with the newest reading
+    const liveHistory = useMemo(() => {
+        const kept: HistoryPoint[] = [];
+        readings.forEach((p, i) => {
+            const last = kept.at(-1);
+            if (!last || i === readings.length - 1 || p.timestamp - last.timestamp >= sampleIntervalMs * 0.8) kept.push(p);
         });
-
-        setLiveHistory((prev) => {
-            const cutoffTime = now - TIME_WINDOW_MINUTES * 60 * 1000;
-            const filtered = prev.filter((p) => p.timestamp >= cutoffTime);
-
-            if (filtered.length > 0 && (now - filtered[filtered.length - 1].timestamp) < 2000) {
-                return filtered;
-            }
-
-            return [...filtered, { timestamp: now, timeLabel, level: currentCm }];
-        });
-    }, [currentCm]);
+        return kept;
+    }, [readings, sampleIntervalMs]);
 
     // =========================================================================
     // FIX #2, #3: HYDROLOGICAL DAMPED WAVE FORECAST ENGINE
@@ -301,7 +234,7 @@ export default function SensorTrendChart({
         return (
             <div className="rounded-xl p-3 shadow-xl text-xs bg-zinc-900 border border-zinc-800">
                 <p className="font-bold text-[10px] uppercase tracking-widest mb-1 text-zinc-400">
-                    {label} {isPred ? `🔮 DAMPED MODEL (${forecastRange.toUpperCase()})` : '● ESP32 SONAR'}
+                    {label} {isPred ? 'Anggaran, bukan bacaan' : 'Bacaan sensor'}
                 </p>
                 <p className={`font-bold text-sm ${isPred ? 'text-cyan-400' : 'text-emerald-400'}`}>
                     {val} <span className="text-[10px] font-medium text-zinc-400">cm</span>
@@ -313,12 +246,12 @@ export default function SensorTrendChart({
     const availableRanges: ForecastRange[] = ['30m', '1h', '3h', '6h', '12h', '24h'];
 
     return (
-        <div className="rounded-2xl p-4 relative overflow-hidden bg-zinc-900/60 border border-zinc-800/80">
+        <div className="rounded-2xl p-4 relative overflow-hidden bg-zinc-900 border border-zinc-800/80">
             {/* Header */}
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-3">
                 <div className="flex items-center gap-2">
                     <p className="text-[9px] font-bold uppercase tracking-widest text-zinc-400">
-                        RAMALAN PARAS AIR SUNGAI
+                        PARAS AIR SENSOR DAN ANGGARAN
                     </p>
                     <div className="flex items-center gap-1 text-[9px] font-bold text-emerald-400">
                         {calculatedRateCmHr > 1 ? (
@@ -335,7 +268,7 @@ export default function SensorTrendChart({
                 {/* Range Selector Bar */}
                 <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-[8px] font-bold uppercase tracking-widest text-zinc-500 mr-1 flex items-center gap-1">
-                        <Sparkles className="w-2.5 h-2.5 text-cyan-400" /> Tempoh Ramalan:
+                        <Sparkles className="w-2.5 h-2.5 text-cyan-400" /> Tempoh anggaran:
                     </span>
                     {availableRanges.map((rng) => (
                         <button
@@ -357,9 +290,9 @@ export default function SensorTrendChart({
             {combinedChartData.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-44 rounded-xl gap-2 border border-dashed border-zinc-800">
                     <p className="text-[10px] font-bold uppercase tracking-widest text-zinc-400">
-                        MENUNGGU BACAAN PENDERIA...
+                        {historyError ? 'BACAAN TIDAK DAPAT DIMUATKAN' : `TIADA BACAAN DALAM ${TIME_WINDOW_MINUTES} MINIT LALU`}
                     </p>
-                    <span className="text-[9px] text-zinc-500">Bacaan paras air daripada penderia sungai akan dipaparkan secara langsung di sini.</span>
+                    <span className="text-[9px] text-zinc-500">{historyError ?? 'Ini tidak bermaksud selamat.'}</span>
                 </div>
             ) : (
                 <div className="h-64 w-full relative">
@@ -404,8 +337,8 @@ export default function SensorTrendChart({
                             <Tooltip content={<CustomTooltip />} />
 
                             {/* Danger & Warning threshold lines */}
-                            <ReferenceLine y={FLOOD_DANGER_M * 100} stroke="#EF4444" strokeDasharray="4 4" strokeOpacity={0.6} label={{ value: `BAHAYA ${FLOOD_DANGER_M * 100}cm`, position: 'right', fill: '#EF4444', fontSize: 8 }} />
-                            <ReferenceLine y={FLOOD_WARNING_M * 100} stroke="#F97316" strokeDasharray="4 4" strokeOpacity={0.4} label={{ value: `AMARAN ${FLOOD_WARNING_M * 100}cm`, position: 'right', fill: '#F97316', fontSize: 8 }} />
+                            {sensor.danger_level_m !== null && <ReferenceLine y={sensor.danger_level_m * 100} stroke="#EF4444" strokeDasharray="4 4" strokeOpacity={0.6} label={{ value: `BAHAYA ${Math.round(sensor.danger_level_m * 100)}cm`, position: 'right', fill: '#EF4444', fontSize: 8 }} />}
+                            {sensor.warning_level_m !== null && <ReferenceLine y={sensor.warning_level_m * 100} stroke="#F97316" strokeDasharray="4 4" strokeOpacity={0.4} label={{ value: `AMARAN ${Math.round(sensor.warning_level_m * 100)}cm`, position: 'right', fill: '#F97316', fontSize: 8 }} />}
 
                             {/* Live Real Hardware Data Line (Solid Emerald Green) */}
                             <Area
@@ -439,6 +372,10 @@ export default function SensorTrendChart({
                     </ResponsiveContainer>
                 </div>
             )}
+            {/* Anyone can read "+6h" as a warning, so say what the dotted line is */}
+            <p className="text-[11px] mt-3 text-zinc-300">
+                Garis putus-putus ialah anggaran kasar daripada bacaan {TIME_WINDOW_MINUTES} minit lalu. Ia bukan bacaan dan bukan ramalan rasmi.
+            </p>
         </div>
     );
 }

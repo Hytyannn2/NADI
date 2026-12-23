@@ -9,8 +9,9 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "node scripts/format.check.mjs && node scripts/flood.check.mjs && node scripts/aduan.check.mjs && npm run test:db",
-    "test:db": "node supabase/v2/access.test.mjs"
+    "test": "node scripts/format.check.mjs && node scripts/flood.check.mjs && node scripts/aduan.check.mjs && node scripts/aid.check.mjs && npm run test:db && npm run test:api",
+    "test:db": "node supabase/v2/access.test.mjs && node scripts/db.check.mjs",
+    "test:api": "node scripts/api.check.mjs"
   },
   "dependencies": {
     "@marsidev/react-turnstile": "^1.6.1",

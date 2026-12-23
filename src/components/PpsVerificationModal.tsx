@@ -6,30 +6,13 @@ import { X, CheckCircle2, Navigation, AlertTriangle, Send, Loader2, Compass } fr
 import { createClient } from '@/src/lib/supabase/client';
 import { useAuth } from '@/src/context/AuthContext';
 import { sound } from '@/src/lib/audio/soundEffects';
+import { suggestShelterPin, type Shelter } from '@/src/lib/db/flood';
+import { messageOf } from '@/src/lib/db/query';
 import { haversineKm } from '@/src/lib/format';
 
-export interface PpsVerificationModalProps {
-  isOpen: boolean;
-  onClose: () => void;
-  center: {
-    name: string;
-    jajahan?: string;
-    district?: string;
-    currentLat?: number;
-    currentLng?: number;
-    snappedTo?: string | null;
-  } | null;
-  onVerified?: (newLat: number, newLng: number) => void;
-}
+const SUBMIT_COOLDOWN_MS = 30000;
 
-const SUBMIT_COOLDOWN_MS = 30000; // 30-second rate-limit cooldown per client session
-
-export default function PpsVerificationModal({
-  isOpen,
-  onClose,
-  center,
-  onVerified,
-}: PpsVerificationModalProps) {
+export default function PpsVerificationModal({ shelter, onClose }: { shelter: Shelter | null; onClose: () => void }) {
   const { user } = useAuth();
   const [latInput, setLatInput] = useState('');
   const [lngInput, setLngInput] = useState('');
@@ -37,13 +20,10 @@ export default function PpsVerificationModal({
   const [isGpsLoading, setIsGpsLoading] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
-  const [isSyncedToCloud, setIsSyncedToCloud] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [lastSubmitTime, setLastSubmitTime] = useState(0);
 
-  if (!isOpen || !center) return null;
-
-  const district = center.jajahan || center.district || 'Kelantan';
+  if (!shelter) return null;
 
   const handleGetGps = () => {
     if (!navigator.geolocation) {
@@ -75,7 +55,7 @@ export default function PpsVerificationModal({
 
     // 1. Authentication Check
     if (!user) {
-      setErrorMsg('Sila log masuk untuk menghantar pengesahan lokasi PPS.');
+      setErrorMsg('Sila log masuk untuk menghantar cadangan lokasi PPS.');
       return;
     }
 
@@ -83,7 +63,7 @@ export default function PpsVerificationModal({
     const now = Date.now();
     if (now - lastSubmitTime < SUBMIT_COOLDOWN_MS) {
       const remainingSec = Math.ceil((SUBMIT_COOLDOWN_MS - (now - lastSubmitTime)) / 1000);
-      setErrorMsg(`Sila tunggu ${remainingSec} saat sebelum menghantar pengesahan seterusnya.`);
+      setErrorMsg(`Sila tunggu ${remainingSec} saat sebelum menghantar cadangan seterusnya.`);
       return;
     }
 
@@ -97,68 +77,32 @@ export default function PpsVerificationModal({
       return;
     }
 
-    // 4. Distance Proximity Check from Estimated Center
-    if (center.currentLat && center.currentLng) {
-      const dist = haversineKm(center.currentLat, center.currentLng, lat, lng);
-      if (dist > 35) {
-        setErrorMsg(`Koordinat ini (${dist.toFixed(1)} km jauh) terlalu jauh dari lokasi anggaran ${center.snappedTo || district}. Had maksimum ialah 35 km.`);
-        return;
-      }
+    // 4. Distance from the current pin
+    const dist = haversineKm(shelter.lat, shelter.lng, lat, lng);
+    if (dist > 35) {
+      setErrorMsg(`Koordinat ini (${dist.toFixed(1)} km jauh) terlalu jauh dari lokasi anggaran ${shelter.near_place || shelter.district}. Had maksimum ialah 35 km.`);
+      return;
     }
 
     setIsSubmitting(true);
     setErrorMsg('');
-
-    const payload = {
-      center_name: center.name,
-      jajahan: district,
-      suggested_lat: lat,
-      suggested_lng: lng,
-      notes: notes.trim().slice(0, 300) || null,
-      source: 'community',
-      status: 'pending',
-      user_id: user.id,
-      created_at: new Date().toISOString(),
-    };
-
-    let cloudSuccess = false;
-
     try {
-      const supabase = createClient();
-      const { error } = await supabase
-        .from('nadi_pps_corrections')
-        .insert(payload);
-
-      if (error) {
-        console.warn('[PPS Verification] Supabase insert note:', error.message);
-      } else {
-        cloudSuccess = true;
-      }
-    } catch (dbErr) {
-      console.warn('[PPS Verification] Supabase connection error:', dbErr);
+      await suggestShelterPin(createClient(), { shelter_id: shelter.id, lat, lng, notes: notes.trim().slice(0, 300) || null });
+      sound.playWaterDrop();
+      setLastSubmitTime(now);
+      setSuccess(true);
+      setTimeout(() => {
+        setSuccess(false);
+        setLatInput('');
+        setLngInput('');
+        setNotes('');
+        onClose();
+      }, 2500);
+    } catch (err) {
+      setErrorMsg(`Cadangan tidak dihantar. ${messageOf(err)}`);
+    } finally {
+      setIsSubmitting(false);
     }
-
-    // Store in local storage cache so user submission is never lost
-    try {
-      const existing = JSON.parse(localStorage.getItem('nadi_pps_corrections') || '[]');
-      existing.push({ ...payload, synced: cloudSuccess });
-      localStorage.setItem('nadi_pps_corrections', JSON.stringify(existing));
-    } catch {
-      // ignore localStorage quota errors
-    }
-
-    sound.playWaterDrop();
-    setLastSubmitTime(now);
-    setIsSyncedToCloud(cloudSuccess);
-    setSuccess(true);
-    if (onVerified) onVerified(lat, lng);
-
-    setTimeout(() => {
-      setSuccess(false);
-      onClose();
-    }, 2500);
-
-    setIsSubmitting(false);
   };
 
   return (
@@ -177,8 +121,8 @@ export default function PpsVerificationModal({
                 <Compass className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-white leading-tight">Bantu Sahkan Lokasi PPS</h3>
-                <p className="text-[11px] text-zinc-400 truncate max-w-[260px]">{center.name}</p>
+                <h3 className="text-sm font-bold text-white leading-tight">Cadang Lokasi PPS</h3>
+                <p className="text-[11px] text-zinc-400 truncate max-w-[260px]">{shelter.name}</p>
               </div>
             </div>
             <button
@@ -195,8 +139,8 @@ export default function PpsVerificationModal({
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-start gap-2.5">
               <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
               <div className="text-[11px] leading-relaxed">
-                Pusat ini kini menggunakan <strong>lokasi anggaran</strong> {center.snappedTo ? `(Pusat Mukim ${center.snappedTo})` : `(Jajahan ${district})`}.
-                Bantuan anda mempercepatkan laluan mangsa banjir dan pasukan penyelamat.
+                Pusat ini kini menggunakan <strong>lokasi anggaran</strong> {shelter.near_place ? `(sekitar ${shelter.near_place})` : `(Jajahan ${shelter.district})`}.
+                Pegawai NADI akan menyemak cadangan anda sebelum pin dipindahkan.
               </div>
             </div>
 
@@ -216,12 +160,10 @@ export default function PpsVerificationModal({
                 </motion.div>
                 <h4 className="text-base font-bold text-white">Terima Kasih!</h4>
                 <p className="text-xs text-zinc-300 max-w-xs leading-relaxed">
-                  {isSyncedToCloud
-                    ? 'Koordinat cadangan anda telah direkodkan untuk pengesahan sistem NADI dan JKM.'
-                    : 'Cadangan anda disimpan pada peranti ini dan akan dihantar semula kemudian.'}
+                  Cadangan anda sudah dihantar. Pin berubah selepas pegawai NADI meluluskannya.
                 </p>
                 <span className="text-[10px] font-semibold text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
-                  {isSyncedToCloud ? '✓ Dihantar ke Pangkalan Data' : '💾 Disimpan pada Storan Tempatan'}
+                  ✓ Dihantar untuk semakan
                 </span>
               </motion.div>
             ) : (
@@ -319,7 +261,7 @@ export default function PpsVerificationModal({
                     ) : (
                       <Send className="w-3.5 h-3.5" />
                     )}
-                    <span>Hantar Pengesahan</span>
+                    <span>Hantar Cadangan</span>
                   </button>
                 </div>
               </form>

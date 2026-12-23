@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { ArrowLeft, Scale, ShieldAlert, CheckCircle, AlertTriangle } from 'lucide-react';
 
 export const metadata = {
-  title: 'Terma & Syarat | NADI',
+  title: 'Terma & Syarat',
   description: 'Terma dan Syarat Penggunaan Platform NADI.',
 };
 

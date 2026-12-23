@@ -25,13 +25,15 @@ const SensorTrendChart = dynamic(() => import('@/src/components/SensorTrendChart
 
 import { useWeather } from '@/src/hooks/useWeather';
 import { useLiveSensor } from '@/src/hooks/useLiveSensor';
+import { useShelters } from '@/src/hooks/useShelters';
 import { createClient } from '@/src/lib/supabase/client';
 import useSWR from 'swr';
-import { ALL_KELANTAN_PPS_CENTERS } from '@/src/data/kelantanPpsCenters';
-import { DEFAULT_SENSOR_NODE, KELANTAN_JAJAHAN } from '@/src/config/constants';
+import { KELANTAN_JAJAHAN } from '@/src/config/constants';
+import { listFloodZones, type Shelter } from '@/src/lib/db/flood';
+import { messageOf } from '@/src/lib/db/query';
 import { matchCivicSearch, scoreCivicSearch } from '@/src/lib/search/fuzzySearch';
-import { getDistanceKm } from '@/src/lib/format';
-import { hoursToDanger, PROTOTYPE_NOTE, SENSOR_STATUS_TEXT } from '@/src/lib/flood';
+import { formatReportExact, getDistanceKm } from '@/src/lib/format';
+import { hoursToDanger, PROTOTYPE_NOTE, SENSOR_RISK_TEXT } from '@/src/lib/flood';
 import { sound } from '@/src/lib/audio/soundEffects';
 import PpsVerificationModal from '@/src/components/PpsVerificationModal';
 
@@ -43,19 +45,9 @@ const prototypeChip = (
     </span>
 );
 
-export interface FloodZone {
-    district: string;
-    risk: 'critical' | 'high' | 'moderate' | 'low';
-    river: string;
-    historicLevel: string;
-    population: number;
-}
-
 export default function BencanaView() {
     const { t } = useLanguage();
     const [activeTab, setActiveTab] = useState<'map' | 'sensors' | 'zones'>('map');
-
-    const supabase = useMemo(() => createClient(), []);
 
     const { weather, isWeatherLoading, locationLabel, userLat, userLng, refreshWeather } = useWeather();
     const [isRefreshingWeather, setIsRefreshingWeather] = useState(false);
@@ -85,20 +77,20 @@ export default function BencanaView() {
 
     // Prototype river sensor: water level + BME280 (polling paused while tab hidden)
     const sensorData = useLiveSensor({ realtime: true });
-    const sensorStatus = sensorData.status;
-    const waterCm = sensorData.water_level === null ? null : Math.round(sensorData.water_level * 100);
-    const etaToDanger = sensorData.water_level === null ? null : hoursToDanger(sensorData.water_level, sensorData.rise_rate_cm_hr);
-    const sensorStyles: Record<string, string> = {
-        safe: 'bg-[#10B981]/10 text-[#10B981] border border-[#10B981]/20',
+    const sensorRisk = sensorData.risk;
+    const waterCm = sensorData.level_m === null ? null : Math.round(sensorData.level_m * 100);
+    const etaToDanger = hoursToDanger(sensorData.level_m, sensorData.rise_cm_hr, sensorData.danger_level_m);
+    const noDataStyle = 'bg-zinc-800 text-zinc-200 border border-zinc-600';
+    const sensorStyles: Record<typeof sensorRisk, string> = {
+        normal: 'bg-[#10B981]/10 text-[#10B981] border border-[#10B981]/20',
         warning: 'bg-orange-500/10 text-orange-400 border border-orange-500/20',
         danger: 'bg-red-500/20 text-red-500 border border-red-500/30',
-        offline: 'bg-zinc-800 text-zinc-200 border border-zinc-600',
-        sensor_fault: 'bg-red-500/20 text-red-400 border border-red-500/40',
+        fault: 'bg-red-500/20 text-red-400 border border-red-500/40',
+        not_rated: noDataStyle,
+        no_data: noDataStyle,
+        stale: noDataStyle,
     };
-    const currentSensor = {
-        text: SENSOR_STATUS_TEXT[sensorStatus] ?? SENSOR_STATUS_TEXT.offline,
-        style: sensorStyles[sensorStatus] ?? sensorStyles.offline,
-    };
+    const currentSensor = { text: SENSOR_RISK_TEXT[sensorRisk], style: sensorStyles[sensorRisk] };
 
     // Helper: format "last seen" as relative time
     const formatLastSeen = (iso: string | null) => {
@@ -111,13 +103,16 @@ export default function BencanaView() {
     };
 
     // One plain sentence under the sensor name: how fresh the reading is, or why there is none
-    const sensorNote = sensorData.is_online
-        ? `Dibaca ${formatLastSeen(sensorData.last_reading)}.`
-        : sensorStatus === 'sensor_fault'
-            ? 'Sensor gagal membaca. Air mungkin terlalu tinggi, atau sensor rosak. Ini tidak bermaksud selamat.'
-            : sensorData.last_reading
-                ? `Bacaan terakhir ${formatLastSeen(sensorData.last_reading)}, terlalu lama untuk dipercayai. Ini tidak bermaksud selamat.`
-                : 'Tiada bacaan diterima. Ini tidak bermaksud selamat.';
+    const sensorNote = sensorRisk === 'not_rated'
+        ? `Dibaca ${formatLastSeen(sensorData.received_at)}. Paras bahaya tapak ini belum ditetapkan. Ini tidak bermaksud selamat.`
+        : sensorData.is_current
+            ? `Dibaca ${formatLastSeen(sensorData.received_at)}.`
+            : sensorRisk === 'fault'
+                ? 'Sensor gagal membaca. Air mungkin terlalu tinggi, atau sensor rosak. Ini tidak bermaksud selamat.'
+                : sensorData.received_at
+                    ? `Bacaan terakhir ${formatLastSeen(sensorData.received_at)}, terlalu lama untuk dipercayai. Ini tidak bermaksud selamat.`
+                    : 'Tiada bacaan diterima. Ini tidak bermaksud selamat.';
+    const sensorPlace = [sensorData.name, sensorData.place].filter(Boolean).join(' · ');
 
     // RSSI signal bars (0-4 bars based on dBm)
     const getSignalBars = (rssi: number | null): number => {
@@ -127,20 +122,6 @@ export default function BencanaView() {
         if (rssi >= -90) return 2;
         if (rssi >= -110) return 1;
         return 0;
-    };
-
-    // SWR Caching for Supabase Data (Flood Zones)
-    const fetchBencanaData = async () => {
-        const { data: zones } = await supabase.from('nadi_bencana_zones').select('*');
-        return {
-            zones: zones ? zones.map((z: any) => ({
-                district: z.district,
-                risk: z.risk,
-                river: z.river,
-                historicLevel: z.historic_level,
-                population: z.population
-            })) : []
-        };
     };
 
     const [selectedJajahan, setSelectedJajahan] = useState<string>('All');
@@ -159,73 +140,9 @@ export default function BencanaView() {
     const [searchPps, setSearchPps] = useState<string>('');
     const [displayLimit, setDisplayLimit] = useState<number>(24);
     const [showSosModal, setShowSosModal] = useState<boolean>(false);
-    const [verifyCenter, setVerifyCenter] = useState<{
-        name: string;
-        jajahan: string;
-        district: string;
-        currentLat: number;
-        currentLng: number;
-        snappedTo?: string;
-    } | null>(null);
+    const [verifyShelter, setVerifyShelter] = useState<Shelter | null>(null);
     const [mounted, setMounted] = useState<boolean>(false);
-    const [ppsOverrides, setPpsOverrides] = useState<Record<string, { lat: number; lng: number; isExact: boolean }>>({});
-
-    // Load locally verified and cloud-approved PPS locations
-    useEffect(() => {
-        setMounted(true);
-
-        // 1. Immediately apply local corrections from localStorage
-        try {
-            const stored = JSON.parse(localStorage.getItem('nadi_pps_corrections') || '[]');
-            if (Array.isArray(stored) && stored.length > 0) {
-                const map: Record<string, { lat: number; lng: number; isExact: boolean }> = {};
-                stored.forEach((item: any) => {
-                    if (item.center_name && item.suggested_lat && item.suggested_lng) {
-                        map[item.center_name] = {
-                            lat: Number(item.suggested_lat),
-                            lng: Number(item.suggested_lng),
-                            isExact: true
-                        };
-                    }
-                });
-                setPpsOverrides(prev => ({ ...prev, ...map }));
-            }
-        } catch {
-            // ignore localStorage quota/JSON errors
-        }
-
-        // 2. Fetch any officially approved community corrections from Supabase
-        const fetchApprovedCorrections = async () => {
-            try {
-                const { data } = await supabase
-                    .from('nadi_pps_corrections')
-                    .select('center_name, suggested_lat, suggested_lng')
-                    .eq('status', 'approved')
-                    .order('reviewed_at'); // latest approval per centre wins
-                if (data && data.length > 0) {
-                    const approvedMap: Record<string, { lat: number; lng: number; isExact: boolean }> = {};
-                    data.forEach((item: any) => {
-                        approvedMap[item.center_name] = {
-                            lat: Number(item.suggested_lat),
-                            lng: Number(item.suggested_lng),
-                            isExact: true
-                        };
-                    });
-                    setPpsOverrides(prev => ({ ...prev, ...approvedMap }));
-                }
-            } catch {
-                // Table might not exist yet or user offline, silent fallback
-            }
-        };
-        fetchApprovedCorrections();
-    }, [supabase]);
-
-    const handleCenterVerified = (centerName: string, newLat: number, newLng: number) => {
-        setPpsOverrides(prev => ({
-            ...prev,
-            [centerName]: { lat: newLat, lng: newLng, isExact: true }
-        }));
-    };
+    useEffect(() => { setMounted(true); }, []);
 
     const handleSosClick = (e?: React.MouseEvent) => {
         if (e) e.preventDefault();
@@ -244,53 +161,32 @@ export default function BencanaView() {
         };
     }, [showSosModal]);
 
-    const { data: bencanaData } = useSWR('bencana_data', fetchBencanaData, { revalidateOnFocus: false });
-    const floodZones: FloodZone[] = bencanaData?.zones || [];
+    const { data: floodZones = [], error: zonesError, isLoading: zonesLoading } = useSWR('flood_zones', () => listFloodZones(createClient()), { revalidateOnFocus: false });
+    const { shelters, savedAt: sheltersSavedAt, error: sheltersError, isLoading: sheltersLoading, reload: reloadShelters } = useShelters();
 
-    // Calculate distance to all official Kelantan PPS centers from live GPS (incorporating verified overrides)
-    const allProcessedEvacCenters = useMemo(() => {
-        return ALL_KELANTAN_PPS_CENTERS.map(center => {
-            const override = ppsOverrides[center.name];
-            const lat = override ? override.lat : center.lat;
-            const lng = override ? override.lng : center.lng;
-            const isExact = override ? override.isExact : center.isExact;
-            const snappedTo = override ? null : center.snappedTo;
-
-            const dist = (userLat !== null && userLng !== null)
-                ? getDistanceKm(userLat, userLng, lat, lng)
-                : null;
-            return {
-                name: center.name,
-                district: center.jajahan,
-                capacity: center.capacity,
-                type: center.type,
-                lat,
-                lng,
-                distanceKm: dist,
-                isExact,
-                snappedTo,
-            };
-        });
-    }, [userLat, userLng, ppsOverrides]);
+    const allProcessedEvacCenters = useMemo(() => shelters.map(shelter => ({
+        ...shelter,
+        distanceKm: userLat !== null && userLng !== null ? getDistanceKm(userLat, userLng, shelter.lat, shelter.lng) : null,
+    })), [shelters, userLat, userLng]);
 
     const filteredEvacCenters = useMemo(() => {
         const hasSearch = Boolean(searchPps && searchPps.trim());
 
         const filtered = allProcessedEvacCenters.filter(c => {
             const matchesJajahan = selectedJajahan === 'All' || c.district.toLowerCase() === selectedJajahan.toLowerCase();
-            const matchesType = selectedType === 'All' || c.type.toLowerCase().includes(selectedType.toLowerCase());
+            const matchesType = selectedType === 'All' || c.kind.toLowerCase().includes(selectedType.toLowerCase());
 
             if (!matchesJajahan || !matchesType) return false;
             if (!hasSearch) return true;
 
-            return matchCivicSearch(searchPps, [c.name, c.district, c.type]);
+            return matchCivicSearch(searchPps, [c.name, c.district, c.kind]);
         });
 
         if (hasSearch && sortBy === 'distance') {
             // When actively searching, rank by highest match relevance first, then by distance
             filtered.sort((a, b) => {
-                const scoreA = scoreCivicSearch(searchPps, a.name, [a.district, a.type]);
-                const scoreB = scoreCivicSearch(searchPps, b.name, [b.district, b.type]);
+                const scoreA = scoreCivicSearch(searchPps, a.name, [a.district, a.kind]);
+                const scoreB = scoreCivicSearch(searchPps, b.name, [b.district, b.kind]);
                 if (scoreA !== scoreB) return scoreB - scoreA;
 
                 const distA = a.distanceKm ?? 9999;
@@ -423,14 +319,6 @@ export default function BencanaView() {
                 </div>
             ) : (() => {
                 const { aqi, pm25, pm10 } = weather;
-                const isBmeLive = Boolean(sensorData.is_online && (sensorData.temperature_c !== null || sensorData.humidity_pct !== null));
-                const effectiveTemp = (sensorData.is_online && sensorData.temperature_c !== null)
-                    ? Math.round(sensorData.temperature_c * 10) / 10
-                    : weather.temp;
-                const effectiveHumidity = (sensorData.is_online && sensorData.humidity_pct !== null)
-                    ? Math.round(sensorData.humidity_pct * 10) / 10
-                    : weather.humidity;
-
                 return (
                     <motion.div
                         initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} transition={{ delay: 0.15 }}
@@ -453,16 +341,9 @@ export default function BencanaView() {
                                             <span className="text-[10px] font-bold uppercase tracking-wider text-blue-400 flex items-center gap-1">
                                                 <Cloud className="w-3.5 h-3.5" /> CUACA
                                             </span>
-                                            {isBmeLive ? (
-                                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1">
-                                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                                                    BME280 On-Site
+                                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/30 flex items-center gap-1">
+                                                    Model cuaca
                                                 </span>
-                                            ) : (
-                                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/30 flex items-center gap-1" title="Sensor BME luar talian — fallback automatik ke data satelit">
-                                                    API Satelit (Fallback)
-                                                </span>
-                                            )}
                                             {weather.condition && (
                                                 <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${
                                                     weather.rainMm > 0 || (weather.weatherCode && weather.weatherCode >= 51)
@@ -474,12 +355,12 @@ export default function BencanaView() {
                                             )}
                                         </div>
                                         <h3 className="text-3xl font-bold text-white tracking-tight leading-none">
-                                            {effectiveTemp}°<span className="text-xl font-normal text-zinc-400">C</span>
+                                            {weather.temp}°<span className="text-xl font-normal text-zinc-400">C</span>
                                         </h3>
                                         <p className="text-xs text-zinc-300 mt-1.5">
                                             Rasa seperti <strong className="text-white">{weather.feelsLike}°C</strong>
                                             <span className="text-[10px] text-zinc-400 ml-1.5 font-medium">
-                                                · {isBmeLive ? 'Sensor IoT Langsung' : 'Model Satelit Open-Meteo'}
+                                                · Open-Meteo (dikira oleh model)
                                             </span>
                                         </p>
                                     </div>
@@ -509,7 +390,7 @@ export default function BencanaView() {
                                         <MapPin className="w-3.5 h-3.5 text-blue-400 shrink-0" />
                                         <span className="font-semibold truncate max-w-[200px]">{locationLabel || 'Lokasi Semasa'}</span>
                                     </div>
-                                    <span className="text-[10px] text-emerald-400 font-medium">GPS Auto</span>
+                                    {userLat !== null && <span className="text-[10px] text-emerald-400 font-medium">GPS Auto</span>}
                                 </div>
                             </div>
 
@@ -574,13 +455,8 @@ export default function BencanaView() {
                                 <div>
                                     <span className="text-[10px] uppercase font-bold text-zinc-400 block flex items-center gap-1.5">
                                         Kelembapan
-                                        {isBmeLive ? (
-                                            <span className="text-[8px] font-bold text-emerald-400 bg-emerald-500/15 px-1.5 py-0.5 rounded border border-emerald-500/30">BME On-Site</span>
-                                        ) : (
-                                            <span className="text-[8px] font-bold text-blue-400 bg-blue-500/15 px-1.5 py-0.5 rounded border border-blue-500/30">API Satelit</span>
-                                        )}
                                     </span>
-                                    <span className="text-base font-bold text-white">{effectiveHumidity} <span className="text-xs font-normal text-zinc-400">%</span></span>
+                                    <span className="text-base font-bold text-white">{weather.humidity} <span className="text-xs font-normal text-zinc-400">%</span></span>
                                 </div>
                             </div>
 
@@ -599,10 +475,11 @@ export default function BencanaView() {
                                     <AlertTriangle className="w-5 h-5" />
                                 </div>
                                 <div>
-                                    <span className="text-[10px] uppercase font-bold text-zinc-400 block">Risiko Banjir</span>
+                                    <span className="text-[10px] uppercase font-bold text-zinc-400 block">Hujan (dikira)</span>
                                     <span className={`text-base font-bold ${weather.floodRisk === 'High' ? 'text-red-400' : weather.floodRisk === 'Moderate' ? 'text-amber-400' : 'text-emerald-400'}`}>
-                                        {weather.floodRisk === 'High' ? 'TINGGI' : weather.floodRisk === 'Moderate' ? 'SEDERHANA' : 'RENDAH'}
+                                        {weather.floodRisk === 'High' ? 'LEBAT' : weather.floodRisk === 'Moderate' ? 'SEDERHANA' : 'RENDAH'}
                                     </span>
+                                    <span className="text-[10px] text-zinc-400 block">Bukan paras sungai</span>
                                 </div>
                             </div>
                         </div>
@@ -616,8 +493,8 @@ export default function BencanaView() {
                 className="mb-6 p-4 rounded-3xl border shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-zinc-900/90 border-zinc-800"
             >
                 <div className="flex items-center gap-3">
-                    <div className={`p-2.5 rounded-2xl shrink-0 ${sensorData.is_online ? 'bg-emerald-500/15 text-emerald-400' : 'bg-zinc-800 text-zinc-400'}`}>
-                        <Radio className={`w-4 h-4 ${sensorData.is_online ? 'animate-pulse' : ''}`} />
+                    <div className={`p-2.5 rounded-2xl shrink-0 ${sensorData.is_current ? 'bg-emerald-500/15 text-emerald-400' : 'bg-zinc-800 text-zinc-400'}`}>
+                        <Radio className={`w-4 h-4 ${sensorData.is_current ? 'animate-pulse' : ''}`} />
                     </div>
                     <div>
                         <div className="flex items-center gap-2">
@@ -625,7 +502,7 @@ export default function BencanaView() {
                             {prototypeChip}
                         </div>
                         <p className="text-[11px] text-zinc-400 mt-0.5">
-                            {DEFAULT_SENSOR_NODE} · Jambatan Sultan Yahya Petra
+                            {sensorPlace}
                         </p>
                         <p className="text-xs text-zinc-200 mt-1">{sensorNote}</p>
                         <p className="text-xs text-zinc-400 mt-0.5">{PROTOTYPE_NOTE}</p>
@@ -723,7 +600,7 @@ export default function BencanaView() {
                                 {userLat === null || userLng === null ? (
                                     <MapSkeleton
                                         height="h-full"
-                                        label={locationLabel === 'Location Access Denied' ? 'Sila Benarkan Akses GPS' : 'Mengesan Isyarat GPS...'}
+                                        label="Benarkan GPS untuk melihat peta di lokasi anda"
                                     />
                                 ) : (
                                     <>
@@ -731,7 +608,7 @@ export default function BencanaView() {
                                         
                                         {/* Red Alert Map Overlay */}
                                         <AnimatePresence>
-                                            {sensorStatus === 'danger' && (
+                                            {sensorRisk === 'danger' && (
                                                 <motion.div 
                                                     initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
                                                     className="absolute inset-0 z-10 pointer-events-none bg-red-500/20 border-4 border-red-500"
@@ -779,8 +656,16 @@ export default function BencanaView() {
                                             Pusat Pemindahan Sementara (PPS)
                                         </h3>
                                         <p className="text-[11px] text-zinc-400 mt-1">
-                                            PPS Berdaftar: <span className="text-emerald-400 font-bold">{filteredEvacCenters.length}</span> daripada {allProcessedEvacCenters.length} di Kelantan
+                                            Senarai PPS: <span className="text-emerald-400 font-bold">{filteredEvacCenters.length}</span> daripada {allProcessedEvacCenters.length} di Kelantan
                                         </p>
+                                        <p className="text-[11px] font-semibold text-[color:var(--text-primary)] mt-1">
+                                            ⚠️ Senarai ini tidak menunjukkan PPS mana yang sedang dibuka. Tanya JKM atau penghulu sebelum bergerak.
+                                        </p>
+                                        {sheltersSavedAt && (
+                                            <p className="text-[11px] font-semibold text-[color:var(--text-primary)] mt-1">
+                                                ⚠️ Tiada sambungan. Ini salinan pada peranti anda, disimpan {formatReportExact(sheltersSavedAt)}.
+                                            </p>
+                                        )}
                                     </div>
 
                                     {/* Sleek Search Bar */}
@@ -912,27 +797,36 @@ export default function BencanaView() {
                                 {filteredEvacCenters.length === 0 ? (
                                     <div className="p-12 text-center rounded-2xl border border-zinc-800 bg-zinc-900/40">
                                         <AlertTriangle className="w-8 h-8 text-orange-400 mx-auto mb-2 opacity-60" />
-                                        <p className="text-xs font-bold text-zinc-300">Tiada pusat pemindahan dijumpai</p>
-                                        <p className="text-[10px] text-zinc-500 mt-1">Cuba cari nama lain atau tukar jajahan filter.</p>
+                                        <p className="text-xs font-bold text-[color:var(--text-primary)]">
+                                            {sheltersError ? 'Senarai PPS tidak dapat dimuatkan' : sheltersLoading ? 'Memuatkan senarai PPS...' : 'Tiada pusat pemindahan dijumpai'}
+                                        </p>
+                                        <p className="text-[10px] text-zinc-400 mt-1">
+                                            {sheltersError ? `${sheltersError} Untuk bantuan segera, telefon 999.` : sheltersLoading ? '' : 'Cuba cari nama lain atau tukar jajahan.'}
+                                        </p>
+                                        {sheltersError && (
+                                            <button type="button" onClick={reloadShelters} className="mt-3 px-4 py-2 rounded-xl text-xs font-bold bg-zinc-800 text-zinc-100 border border-zinc-700">
+                                                Cuba lagi
+                                            </button>
+                                        )}
                                     </div>
                                 ) : (
                                     <>
                                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                                             {filteredEvacCenters.slice(0, displayLimit).map((center, i) => (
                                                 <motion.div
-                                                    key={`${center.district}-${center.name}-${i}`}
+                                                    key={center.id}
                                                     initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: Math.min(0.2, 0.03 * (i % 12)) }}
                                                     className="flex flex-col sm:flex-row sm:items-center justify-between p-3.5 rounded-2xl transition-all hover:border-emerald-500/40 hover:bg-zinc-900/80 group gap-2.5"
                                                     style={{ background: 'var(--bg-card)', border: '1px solid var(--border-default)' }}
                                                 >
                                                     <div className="flex items-center gap-3 min-w-0">
                                                         <div className="w-9 h-9 rounded-xl flex items-center justify-center text-base shrink-0 group-hover:scale-110 transition-transform" style={{ background: 'var(--accent-muted)' }}>
-                                                            {center.type === 'Sekolah' ? '🏫' : center.type === 'Masjid' ? '🕌' : center.type === 'Madrasah' ? '🕌' : center.type === 'Dewan' ? '🏛️' : '📍'}
+                                                            {center.kind === 'Sekolah' ? '🏫' : center.kind === 'Masjid' ? '🕌' : center.kind === 'Madrasah' ? '🕌' : center.kind === 'Dewan' ? '🏛️' : '📍'}
                                                         </div>
                                                         <div className="min-w-0">
                                                             <p className="text-xs font-bold truncate group-hover:text-emerald-400 transition-colors" style={{ color: 'var(--text-primary)' }}>{center.name}</p>
                                                             <div className="flex items-center flex-wrap gap-1.5 mt-0.5">
-                                                                <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>{center.district} · {center.type}</span>
+                                                                <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>{center.district} · {center.kind}</span>
                                                                 {center.distanceKm !== null && (
                                                                     <span className="text-[9px] font-bold px-1.5 py-0.2 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20">
                                                                          {center.distanceKm} km
@@ -942,33 +836,24 @@ export default function BencanaView() {
                                                         </div>
                                                     </div>
                                                     <div className="flex items-center sm:flex-col sm:items-end justify-between shrink-0 gap-1 mt-1 sm:mt-0">
-                                                        {center.isExact ? (
+                                                        {center.is_exact ? (
                                                             <span className="inline-flex items-center gap-1 text-[9px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                                                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                                                                Disahkan
+                                                                Pin tepat
                                                             </span>
                                                         ) : (
                                                             <div className="flex items-center gap-1.5">
                                                                 <span className="inline-flex items-center gap-1 text-[8.5px] font-bold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                                                                    ⚠️ Anggaran {center.snappedTo ? `(${center.snappedTo})` : ''}
+                                                                    ⚠️ Anggaran {center.near_place ? `(${center.near_place})` : ''}
                                                                 </span>
                                                                 <button
                                                                     type="button"
-                                                                    onClick={() => setVerifyCenter({
-                                                                        name: center.name,
-                                                                        jajahan: center.district,
-                                                                        district: center.district,
-                                                                        currentLat: center.lat || 0,
-                                                                        currentLng: center.lng || 0,
-                                                                        snappedTo: center.snappedTo || undefined,
-                                                                    })}
+                                                                    onClick={() => setVerifyShelter(center)}
                                                                     className="px-2 py-0.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-bold text-[9px] border border-amber-500/30 transition-all cursor-pointer"
                                                                 >
-                                                                    Sahkan
+                                                                    Cadang pin
                                                                 </button>
                                                             </div>
                                                         )}
-                                                        <p className="text-[8px] font-bold uppercase text-zinc-500">JKM / NADMA</p>
                                                     </div>
                                                 </motion.div>
                                             ))}
@@ -1011,16 +896,16 @@ export default function BencanaView() {
                         >
                             {/* Sensor Card Header */}
                             <div className="rounded-2xl p-5 relative overflow-hidden" style={{ background: 'var(--bg-card)', border: '1px solid var(--border-default)' }}>
-                                {sensorStatus === 'danger' && <div className="absolute inset-0 bg-red-500/5 animate-pulse" />}
+                                {sensorRisk === 'danger' && <div className="absolute inset-0 bg-red-500/5 animate-pulse" />}
 
                                 {/* Early Warning Banner */}
-                                {sensorData.rise_rate_cm_hr > 5 && (
+                                {(sensorData.rise_cm_hr ?? 0) > 5 && (
                                     <div className="mb-4 p-3 rounded-xl flex items-center gap-3 animate-pulse relative z-10" style={{ background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)' }}>
                                         <AlertTriangle className="w-5 h-5 text-red-500 shrink-0" />
                                         <div>
                                             <p className="text-xs font-bold text-red-400"> AMARAN: Paras Air Naik Cepat</p>
                                             <p className="text-[10px] text-red-400/80 mt-0.5">
-                                                Paras air naik {sensorData.rise_rate_cm_hr} cm/jam
+                                                Paras air naik {sensorData.rise_cm_hr} cm/jam
                                                 {etaToDanger !== null && <> — dianggarkan {Math.max(1, Math.round(etaToDanger))} jam sebelum paras bahaya demo</>}
                                             </p>
                                         </div>
@@ -1034,10 +919,10 @@ export default function BencanaView() {
                                         </div>
                                         <div>
                                             <div className="flex items-center gap-2 flex-wrap">
-                                                <h3 className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>{DEFAULT_SENSOR_NODE}</h3>
+                                                <h3 className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>{sensorData.name}</h3>
                                                 {prototypeChip}
                                             </div>
-                                            <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Jambatan Sultan Yahya Petra · Ultrasonik · LoRa 433 MHz</p>
+                                            <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>{[sensorData.place, 'Ultrasonik', 'LoRa 433 MHz'].filter(Boolean).join(' · ')}</p>
                                             <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>{sensorNote} {PROTOTYPE_NOTE}</p>
                                         </div>
                                     </div>
@@ -1052,8 +937,8 @@ export default function BencanaView() {
                                 {/* Water Level + Stats Grid */}
                                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3 relative z-10">
                                     <div className="rounded-xl p-3" style={{ background: 'var(--bg-subtle)', border: '1px solid var(--border-default)' }}>
-                                        <Droplets className={`w-4 h-4 mb-1 ${sensorStatus === 'danger' ? 'text-red-500' : 'text-blue-400'}`} />
-                                        <p className={`text-xl font-bold ${sensorStatus === 'danger' ? 'text-red-500' : sensorStatus === 'warning' ? 'text-orange-400' : waterCm === null ? 'text-zinc-400' : 'text-emerald-400'}`}>
+                                        <Droplets className={`w-4 h-4 mb-1 ${sensorRisk === 'danger' ? 'text-red-500' : 'text-blue-400'}`} />
+                                        <p className={`text-xl font-bold ${sensorRisk === 'danger' ? 'text-red-500' : sensorRisk === 'warning' ? 'text-orange-400' : waterCm === null ? 'text-zinc-400' : 'text-emerald-400'}`}>
                                             {waterCm ?? '—'}
                                         </p>
                                         <p className="text-[8px] font-bold uppercase tracking-widest" style={{ color: 'var(--text-muted)' }}>Water (cm)</p>
@@ -1073,12 +958,12 @@ export default function BencanaView() {
                                         <p className="text-[8px] font-bold uppercase tracking-widest" style={{ color: 'var(--text-muted)' }}>RSSI (dBm)</p>
                                     </div>
                                     <div className="rounded-xl p-3" style={{ background: 'var(--bg-subtle)', border: '1px solid var(--border-default)' }}>
-                                        <Clock className="w-4 h-4 mb-1" style={{ color: sensorData.is_online ? '#10B981' : 'var(--text-muted)' }} />
+                                        <Clock className="w-4 h-4 mb-1" style={{ color: sensorData.is_current ? '#10B981' : 'var(--text-muted)' }} />
                                         <p className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                                            {formatLastSeen(sensorData.last_reading)}
+                                            {formatLastSeen(sensorData.received_at)}
                                         </p>
                                         <p className="text-[8px] font-bold uppercase tracking-widest" style={{ color: 'var(--text-muted)' }}>
-                                            {sensorData.is_online ? ' Online' : ' Offline'}
+                                            {sensorData.is_current ? ' Online' : ' Offline'}
                                         </p>
                                     </div>
                                 </div>
@@ -1128,13 +1013,7 @@ export default function BencanaView() {
                             )}
 
                             {/* 24-Hour Trend Chart */}
-                            <SensorTrendChart
-                                currentWaterLevel={sensorData.water_level}
-                                unit="m"
-                                status={sensorData.status}
-                                lastReadingTime={sensorData.last_reading}
-                                isOnline={sensorData.is_online}
-                            />
+                            <SensorTrendChart sensor={sensorData} />
 
                             {/* JPS levels: NADI has no live JPS feed yet, so it links out instead of showing typed-in numbers */}
                             <div className="p-5 rounded-2xl" style={{ background: 'var(--bg-card)', border: '1px solid var(--border-default)' }}>
@@ -1168,13 +1047,13 @@ export default function BencanaView() {
                             <div className="flex items-center gap-2 mb-4 p-3 rounded-xl" style={{ background: 'var(--accent-muted)', border: '1px solid var(--border-default)' }}>
                                 <Info className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
                                 <p className="text-[11px] font-medium" style={{ color: 'var(--text-secondary)' }}>
-                                    Risiko banjir mengikut daerah berdasarkan rekod banjir lalu (2014-2024).
+                                    Kawasan berisiko yang ada sumber sahaja. Kawasan yang tiada dalam senarai tidak bermaksud selamat.
                                 </p>
                             </div>
 
                             {floodZones.length === 0 && (
                                 <div className="text-center py-12 rounded-3xl text-[10px] font-bold uppercase tracking-widest" style={{ color: 'var(--text-muted)', border: '1px dashed var(--border-default)' }}>
-                                    Tiada rekod kawasan berisiko
+                                    {zonesError ? messageOf(zonesError) : zonesLoading ? 'Memuatkan...' : 'Belum ada rekod bersumber. Ini tidak bermaksud selamat.'}
                                 </div>
                             )}
 
@@ -1191,26 +1070,26 @@ export default function BencanaView() {
                                     const rc = riskColor(zone.risk);
                                     return (
                                         <motion.div
-                                            key={zone.district}
+                                            key={zone.id}
                                             initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.04 * i }}
                                             className="p-4 rounded-2xl"
                                             style={{ background: 'var(--bg-card)', border: '1px solid var(--border-default)' }}
                                         >
                                             <div className="flex items-start justify-between mb-2">
                                                 <div>
-                                                    <h4 className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>{zone.district}</h4>
-                                                    <p className="text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>{zone.river}</p>
+                                                    <h4 className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>{zone.area}</h4>
+                                                    <p className="text-[10px] font-medium" style={{ color: 'var(--text-muted)' }}>{[zone.district, zone.river].filter(Boolean).join(' · ')}</p>
                                                 </div>
                                                 <span className="text-[9px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-lg border"
                                                     style={{ background: rc.bg, color: rc.text, borderColor: rc.border }}
                                                 >
-                                                    {zone.risk}
+                                                    {{ critical: 'Kritikal', high: 'Tinggi', moderate: 'Sederhana', low: 'Rendah' }[zone.risk]}
                                                 </span>
                                             </div>
-                                            <div className="flex items-center gap-4 text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                                                <span> Pop: {zone.population.toLocaleString()}</span>
-                                                <span> {zone.historicLevel}</span>
-                                            </div>
+                                            {zone.note && <p className="text-[11px] mb-1" style={{ color: 'var(--text-secondary)' }}>{zone.note}</p>}
+                                            <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                                                Sumber: {zone.source_url ? <a href={zone.source_url} target="_blank" rel="noopener noreferrer" className="underline">{zone.source_name}</a> : zone.source_name}, {zone.source_date}
+                                            </p>
                                         </motion.div>
                                     );
                                 })}
@@ -1325,16 +1204,7 @@ export default function BencanaView() {
             )}
 
             {/* PPS Verification Modal */}
-            <PpsVerificationModal
-                isOpen={!!verifyCenter}
-                onClose={() => setVerifyCenter(null)}
-                center={verifyCenter}
-                onVerified={(newLat, newLng) => {
-                    if (verifyCenter) {
-                        handleCenterVerified(verifyCenter.name, newLat, newLng);
-                    }
-                }}
-            />
+            <PpsVerificationModal shelter={verifyShelter} onClose={() => setVerifyShelter(null)} />
         </div>
     );
 }

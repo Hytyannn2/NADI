@@ -8,14 +8,17 @@ import type { NextConfig } from "next";
 import path from "path";
 
 // Content Security Policy (CSP) allowing verified GIS map tile providers, Google Translate, and telemetry APIs
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+// The local test database is not on supabase.co, so the configured address is always allowed
+const supabaseOrigins = supabaseUrl ? `${new URL(supabaseUrl).origin} ${new URL(supabaseUrl).origin.replace(/^http/, 'ws')} ` : '';
 const cspHeader = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://vercel.live https://translate.google.com https://translate.googleapis.com https://*.googleapis.com",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://vercel.live https://translate.google.com https://translate.googleapis.com https://*.googleapis.com https://challenges.cloudflare.com",
   "style-src 'self' 'unsafe-inline' https://translate.googleapis.com https://fonts.googleapis.com https://*.gstatic.com https://www.gstatic.com",
   "img-src 'self' data: blob: https://*.openstreetmap.org https://basemaps.cartocdn.com https://*.basemaps.cartocdn.com https://*.global.ssl.fastly.net https://server.arcgisonline.com https://services.arcgisonline.com https://*.google.com https://mt0.google.com https://mt1.google.com https://mt2.google.com https://mt3.google.com https://*.googleusercontent.com https://*.open-meteo.com https://*.supabase.co https://api.mapbox.com https://ui-avatars.com https://translate.google.com https://www.google.com https://*.gstatic.com https://fonts.gstatic.com https://www.gstatic.com",
   "font-src 'self' data: https://fonts.gstatic.com",
-  "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://api.open-meteo.com https://publicinfobanjir.water.gov.my https://translate.googleapis.com https://*.googleapis.com https://api.bigdatacloud.net https://*.basemaps.cartocdn.com https://basemaps.cartocdn.com https://*.openstreetmap.org https://services.arcgisonline.com https://server.arcgisonline.com https://*.google.com https://mt0.google.com https://mt1.google.com https://mt2.google.com https://mt3.google.com https://*.gstatic.com",
-  "frame-src 'self'",
+  `connect-src 'self' ${supabaseOrigins}https://*.supabase.co wss://*.supabase.co https://api.open-meteo.com https://publicinfobanjir.water.gov.my https://translate.googleapis.com https://*.googleapis.com https://api.bigdatacloud.net https://*.basemaps.cartocdn.com https://basemaps.cartocdn.com https://*.openstreetmap.org https://services.arcgisonline.com https://server.arcgisonline.com https://*.google.com https://mt0.google.com https://mt1.google.com https://mt2.google.com https://mt3.google.com https://*.gstatic.com`,
+  "frame-src 'self' https://challenges.cloudflare.com",
 ].join('; ');
 
 const nextConfig: NextConfig = {

@@ -9,6 +9,7 @@ assert.equal(rel(undefined), '');
 assert.equal(rel('not-a-date', true, 'Baru sahaja'), 'Baru sahaja');
 assert.equal(rel(ago(10_000)), 'Baru sahaja');
 assert.equal(rel(ago(10_000), false), 'Just now');
+assert.equal(rel(ago(50_000)), 'Baru sahaja'); // was "0 minit lalu"
 assert.equal(rel(ago(5 * MIN)), '5 minit lalu');
 assert.equal(rel(ago(3 * HOUR), false), '3h ago');
 assert.equal(rel(ago(2 * DAY)), '2 hari lalu');

@@ -8,11 +8,9 @@
  * "tar", "lain" or "api".
  */
 
-// Named columns only: device_fingerprint, speed_kmh, gyro_max_rotation and waveform_duration_ms
-// are not client-readable (migration 019).
-// ponytail: photos are data URLs in photo_url, so the feed leaves them out and loads one per
-// expanded card; move photos to Supabase Storage when report volume grows.
-export const INFRA_FEED_COLUMNS = 'id, user_id, lat, lng, z_dropped, verifications, status, created_at, title, ai_analysis, confidence_score';
+/** The short number printed on a ticket. */
+export const ticketNumber = (report: { id: string; created_at: string }) =>
+    `NADI-${report.created_at.slice(0, 4)}-${report.id.slice(-6).toUpperCase()}`;
 
 // Civic Complaint Categories & Local Agency Routing
 export type CivicCategory = 'jalan' | 'saliran' | 'lampu' | 'sampah' | 'pokok' | 'kemudahan' | 'lain';
@@ -105,7 +103,7 @@ export const CIVIC_CATEGORIES: CivicCategoryConfig[] = [
         activeBorder: 'border-zinc-500/40',
         activeGlow: 'shadow-[0_0_12px_rgba(161,161,170,0.15)]',
         keywords: ['haiwan', 'anjing', 'monyet', 'kucing terbiar', 'kacau ganggu', 'lain', 'cadangan', 'umum', 'bantuan', 'denggi', 'dengue', 'aedes', 'fogging', 'semburan', 'wabak', 'vektor', 'kesihatan', 'penyakit', 'keracunan', 'anjing gila', 'rabies'],
-        suggestedAgency: 'Pejabat Kesihatan Daerah (PKD) / PBT'
+        suggestedAgency: 'PBT'
     }
 ];
 
@@ -117,20 +115,20 @@ export function detectCategoryFromText(text: string): CivicCategory {
     return CATEGORY_PATTERNS.find(p => p.re.test(text))?.id ?? 'lain';
 }
 
-export function detectUrgencyFromText(text: string): 'Low' | 'Medium' | 'High' {
+export function detectUrgencyFromText(text: string): 'low' | 'medium' | 'high' {
     // Critical public health, epidemic, or life-threatening hazards
     if (/\b(?:denggi|dengue|aedes|wabak|rabies|bangkai|keracunan|gas bocor|lemas|tanah runtuh|kebakaran|api\b|renjatan)/i.test(text)) {
-        return 'High';
+        return 'high';
     }
     // Severe infrastructure or safety risks
     if (/\b(?:lubang besar|pothole besar|terputus|hancur|banjir|melimpah|tiang tumbang|pokok tumbang)/i.test(text)) {
-        return 'High';
+        return 'high';
     }
     // Standard civic defect
     if (/\b(?:lubang|rosak|lampu padam|tersumbat|longkang|sampah|busuk)/i.test(text)) {
-        return 'Medium';
+        return 'medium';
     }
-    return 'Low';
+    return 'low';
 }
 
 // =================================================================

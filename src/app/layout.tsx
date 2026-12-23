@@ -23,6 +23,10 @@ export const viewport: Viewport = {
   themeColor: "#08080A",
 };
 
+// Shown by search engines and when a link is shared, so it names only what NADI really does
+const DESCRIPTION =
+  "Projek komuniti pelajar untuk Kelantan: aduan isu kawasan, senarai pusat pemindahan (PPS), sensor paras air prototaip, serta bantuan kebajikan dan sukarelawan. Bukan laman rasmi kerajaan.";
+
 export const metadata: Metadata = {
   metadataBase: new URL(baseUrl),
   title: {
@@ -30,13 +34,13 @@ export const metadata: Metadata = {
     template: "%s | NADI",
   },
   description:
-    "Platform komuniti untuk aduan isu kawasan, amaran banjir dan paras air sungai, serta carian bantuan kebajikan & sukarelawan di Malaysia.",
+    DESCRIPTION,
   keywords: [
     "NADI",
     "Aduan Awam",
     "Aduan Jalan Berlubang",
     "Paras Air Sungai",
-    "Amaran Banjir",
+    "Pusat Pemindahan Kelantan",
     "Bantuan Kebajikan",
     "Sukarelawan Malaysia",
   ],
@@ -59,7 +63,7 @@ export const metadata: Metadata = {
   openGraph: {
     title: "NADI — Platform Komuniti & Respons Bencana",
     description:
-      "Platform komuniti untuk aduan isu kawasan, amaran banjir dan paras air sungai, serta carian bantuan kebajikan & sukarelawan di Malaysia.",
+      DESCRIPTION,
     url: baseUrl,
     siteName: "NADI",
     locale: "ms_MY",
@@ -69,15 +73,15 @@ export const metadata: Metadata = {
         url: "/favicon.jpg",
         width: 1200,
         height: 630,
-        alt: "NADI — National Civic Operations Dashboard Logo",
+        alt: "Logo NADI",
       },
     ],
   },
   twitter: {
     card: "summary_large_image",
-    title: "NADI — Sistem Operasi Sivik & Respons Bencana Kebangsaan",
+    title: "NADI — Platform Komuniti & Respons Bencana",
     description:
-      "Platform Operasi Sivik & Respons Bencana Kebangsaan Malaysia. Pemantauan paras air JPS, aduan dialek AI Groq Llama 3.3, dan padanan bantuan B40.",
+      DESCRIPTION,
   },
   manifest: "/manifest.json",
   appleWebApp: {
@@ -97,14 +101,14 @@ export default function RootLayout({
     "@type": "SoftwareApplication",
     name: "NADI",
     operatingSystem: "Web",
-    applicationCategory: "GovernmentApplication",
+    applicationCategory: "UtilitiesApplication",
     offers: {
       "@type": "Offer",
       price: "0",
       priceCurrency: "MYR",
     },
     description:
-      "Platform Operasi Sivik & Respons Bencana Kebangsaan Malaysia. Pemantauan paras air JPS, aduan dialek AI Groq Llama 3.3, dan padanan bantuan B40.",
+      DESCRIPTION,
     publisher: {
       "@type": "Organization",
       name: "NADI Malaysia",

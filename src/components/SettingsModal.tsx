@@ -16,7 +16,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/src/context/AuthContext';
 import { createClient } from '@/src/lib/supabase/client';
-import { INFRA_FEED_COLUMNS } from '@/src/lib/aduan';
+import { messageOf } from '@/src/lib/db/query';
+import { listMyReports } from '@/src/lib/db/reports';
 import { useLanguage, LANGUAGES } from '@/src/context/LanguageContext';
 import { sound } from '@/src/lib/audio/soundEffects';
 import {
@@ -196,7 +197,9 @@ export default function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
         const est = await navigator.storage.estimate();
         setStorageUsage({ used: est.usage || 0, quota: est.quota || 0 });
       }
-    } catch {} finally {
+    } catch {
+      alert('Cache tidak dapat dikosongkan. Cuba lagi.');
+    } finally {
       setClearingCache(false);
     }
   };
@@ -204,19 +207,15 @@ export default function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const handleExportAduan = async (format: 'json' | 'csv') => {
     try {
       if (!user) return;
-      const { data, error } = await supabase.from('nadi_infra_reports')
-        .select(INFRA_FEED_COLUMNS)
-        .eq('user_id', user.id)
-        .order('created_at', { ascending: false });
-      if (error) throw error;
-      if (!data?.length) { alert('Tiada rekod aduan untuk dimuat turun.'); return; }
+      const data = await listMyReports(supabase);
+      if (!data.length) { alert('Tiada rekod aduan untuk dimuat turun.'); return; }
       let blob: Blob;
       let filename: string;
       if (format === 'json') {
         blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
         filename = `nadi_aduan_${Date.now()}.json`;
       } else {
-        const headers = Object.keys(data[0] || {}).join(',');
+        const headers = Object.keys(data[0]).join(',');
         const rows = data.map(r => Object.values(r).map(v => `"${(v !== null && typeof v === 'object' ? JSON.stringify(v) : String(v ?? '')).replace(/"/g, '""')}"`).join(',')).join('\n');
         blob = new Blob([headers + '\n' + rows], { type: 'text/csv' });
         filename = `nadi_aduan_${Date.now()}.csv`;
@@ -224,7 +223,7 @@ export default function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a'); a.href = url; a.download = filename; a.click();
       URL.revokeObjectURL(url);
-    } catch { alert('Gagal memuat turun rekod.'); }
+    } catch (e) { alert(`Gagal memuat turun rekod. ${messageOf(e)}`); }
   };
 
   // Theme switch with view transition
@@ -332,8 +331,8 @@ export default function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
         <div className="flex items-center gap-2 mb-3">
           <Gauge className="w-4 h-4 text-emerald-500" />
           <div>
-            <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>Kadar Persampelan Sensor</p>
-            <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Frekuensi bacaan data dari nod LoRaWAN</p>
+            <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>Selang Titik pada Graf Sensor</p>
+            <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Berapa rapat titik pada graf paras air. Tidak mengubah sensor.</p>
           </div>
         </div>
         <PillSelector
